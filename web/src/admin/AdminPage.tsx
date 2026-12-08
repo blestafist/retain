@@ -50,7 +50,7 @@ export function AdminPage() {
     && !modelMutation.isPending;
 
   return (
-    <section className="mx-auto grid w-full min-w-0 max-w-5xl gap-6" aria-labelledby="admin-heading">
+    <section className="workspace-page" aria-labelledby="admin-heading">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <header className="page-intro">
           <h1 id="admin-heading">{t('adminLlmHeading')}</h1>

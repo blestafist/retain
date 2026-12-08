@@ -1,9 +1,4 @@
 .analytics-page {
-  display: grid;
-  width: min(100%, 72rem);
-  min-width: 0;
-  gap: 1.5rem;
-  margin-inline: auto;
   container: analytics / inline-size;
 }
 

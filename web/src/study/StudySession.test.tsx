@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calculateAutoRating, StudySession } from './StudySession';
-import type { QueueCard } from '../api/study';
+import type { QueueCard, StudyMode } from '../api/study';
 import { t } from '../i18n/en';
 import type { UserSettings } from '../api/client';
 import { offlineDatabase, pendingOfflineReviews, prepareOfflineOwner, cacheStudyQueue } from '../offline/database';
@@ -56,9 +56,9 @@ function jsonResponse(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-function renderSession() {
+function renderSession(initialMode?: StudyMode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const rendered = render(<QueryClientProvider client={queryClient}><StudySession ownerID={1} ownerScopeID={1} settings={studySettings} /></QueryClientProvider>);
+  const rendered = render(<QueryClientProvider client={queryClient}><StudySession ownerID={1} ownerScopeID={1} settings={studySettings} initialMode={initialMode} /></QueryClientProvider>);
   return { ...rendered, queryClient };
 }
 
@@ -559,14 +559,14 @@ describe('study session', () => {
       .toEqual({ card_id: 5, answer: 'bonjour' });
   });
 
-  it('loads server choices, checks the selection, and records choice mode', async () => {
+  it('loads two choices on a review card, checks the selection, and records choice mode', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn<typeof fetch>((input) => {
       const url = String(input);
       if (url === '/api/v1/llm/status') return Promise.resolve(jsonResponse({ enabled: false }));
-      if (url === '/api/v1/study/queue?deck_id=&limit=50') return Promise.resolve(jsonResponse([queueCard]));
+      if (url === '/api/v1/study/queue?deck_id=&limit=50') return Promise.resolve(jsonResponse([{ ...queueCard, state: 2 }]));
       if (url === '/api/v1/decks') return Promise.resolve(jsonResponse([]));
-      if (url === '/api/v1/study/choice-options') return Promise.resolve(jsonResponse({ choices: ['hallo', 'ciao', 'bonjour', 'adios'] }));
+      if (url === '/api/v1/study/choice-options') return Promise.resolve(jsonResponse({ choices: ['hallo', 'ciao'] }));
       if (url === '/api/v1/study/check-answer') return Promise.resolve(jsonResponse({ match: 'exact', suggested_rating: 3 }));
       if (url === '/api/v1/study/review') return Promise.resolve(jsonResponse({ ...queueCard, state: 1 }));
       throw new Error(`Unexpected request: ${url}`);
@@ -589,6 +589,69 @@ describe('study session', () => {
     await screen.findByRole('heading', { name: t('studyComplete') });
     expect(JSON.parse(String(fetchMock.mock.calls.find(([url]) => url === '/api/v1/study/review')?.[1]?.body)))
       .toMatchObject({ card_id: 5, mode: 'choice' });
+  });
+
+  it('falls back for just one card, then quizzes a German article and shows the correction', async () => {
+    const user = userEvent.setup();
+    const articleCard = { ...queueCard, id: 6, note_id: 9, state: 2, front: 'die Stimmung', back: 'nastrój' };
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/llm/status') return jsonResponse({ enabled: true });
+      if (url === '/api/v1/study/queue?deck_id=&limit=50') return jsonResponse([queueCard, articleCard]);
+      if (url === '/api/v1/decks') return jsonResponse([]);
+      if (url === '/api/v1/study/choice-options') return JSON.parse(String(init?.body)).card_id === queueCard.id
+        ? jsonResponse({ error: { code: 'choice_unavailable' } }, 409)
+        : jsonResponse({ choices: ['der', 'die', 'das'], article_prompt: 'Stimmung' });
+      if (url === '/api/v1/study/check-answer') return jsonResponse({ match: 'wrong', suggested_rating: 1, correct_answer: 'die Stimmung' });
+      if (url === '/api/v1/study/review') return jsonResponse(JSON.parse(String(init?.body)).card_id === queueCard.id ? queueCard : articleCard);
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderSession('choice');
+
+    expect(await screen.findByText(t('choiceFlipHint'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t('tryAgain') })).toBeNull();
+    await user.click(screen.getByRole('button', { name: t('showAnswer') }));
+    await user.click(screen.getByRole('button', { name: new RegExp(t('good')) }));
+
+    expect(await screen.findByRole('heading', { name: 'Stimmung' })).toBeTruthy();
+    expect(screen.queryByText('die Stimmung')).toBeNull();
+    expect(screen.queryByText(t('askAssistant'), { selector: 'summary' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'die' }).getAttribute('aria-keyshortcuts')).toBe('2');
+    await user.keyboard('3');
+    expect(await screen.findByText('die Stimmung')).toBeTruthy();
+    expect(screen.getByText(t('yourAnswer').replace('{answer}', 'das'))).toBeTruthy();
+    await user.keyboard('{Enter}');
+    await screen.findByRole('heading', { name: t('studyComplete') });
+
+    const requests = (route: string) => fetchMock.mock.calls.filter(([url]) => url === `/api/v1/study/${route}`).map(([, init]) => JSON.parse(String(init?.body)));
+    expect(requests('check-answer')).toEqual([{ card_id: 6, answer: 'das', mode: 'choice' }]);
+    expect(requests('review')).toMatchObject([{ card_id: 5, mode: 'flip' }, { card_id: 6, mode: 'choice', rating: 1 }]);
+  });
+
+  it.each([false, true])('offers a retry when loading choices fails (cached choices: %s)', async (cached) => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/llm/status') return jsonResponse({ enabled: false });
+      if (url === '/api/v1/study/queue?deck_id=&limit=50') return jsonResponse([queueCard]);
+      if (url === '/api/v1/decks') return jsonResponse([]);
+      if (url === '/api/v1/study/choice-options') {
+        if (++attempts === 1) throw new TypeError('Network error');
+        return jsonResponse({ choices: ['hallo', 'ciao'] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const { queryClient } = renderSession('choice');
+    if (cached) queryClient.setQueryData(['study-choice-options', 1, queueCard.id], { choices: ['hallo', 'salut'] });
+
+    const retry = await screen.findByRole('button', { name: t('tryAgain') });
+    expect(screen.queryByRole('button', { name: t('showAnswer') })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'salut' })).toBeNull();
+    await user.click(retry);
+    expect(await screen.findByRole('button', { name: 'hallo' })).toBeTruthy();
+    expect(attempts).toBe(2);
   });
 
   it('ignores a pending typed-answer result after undo changes the current card', async () => {

@@ -120,7 +120,7 @@ export function FriendsPage({ userId }: { userId: number }) {
   const isBusy = requestMutation.isPending || shareMutation.isPending;
 
   return (
-    <section className="friends-page" aria-labelledby="friends-heading">
+    <section className="workspace-page friends-page" aria-labelledby="friends-heading">
       <header className="page-intro">
         <h1 id="friends-heading">{t('friendsHeading')}</h1>
         <p>{t('friendsDescription')}</p>

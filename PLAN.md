@@ -71,7 +71,7 @@ The frontend is built into `web/dist` and embedded into the Go binary via `embed
 5. **Exercise modes**:
    - Card flip (classic): manual ratings (Again / Hard / Good / Easy).
    - Typed answer: language-aware normalization (section 3.4) + Levenshtein distance; automatic rating based on correctness (primary) and response time (weak factor), without manual difficulty badges.
-   - Multiple choice of 4 (distractors from the same deck) — for new cards; automatic rating based on correctness and response time.
+   - Multiple choice works on any active card in the study queue. Cards for German terms with a recognizable article before a noun (or explicit article metadata) ask for `der`, `die`, or `das`, regardless of study direction, including forward-only imports. Other cards offer two to four answers from the same deck and direction; if no distinct distractor exists, that card uses card flip and the next card still uses multiple choice.
 6. **Text-to-speech** for the term, on demand and automatically (configurable).
 7. **Import** in the universal `retain/v1` format and via adapters (school `classes/wordsets` export, CSV): preview before applying, re-import without losing progress (section 3.5). **Export** to `retain/v1` and CSV.
 8. **Settings**: new cards per day, max reviews per day, desired retention (default 0.90), learning steps (`1m 10m`), time zone, start of a "new day" (default 04:00), appearance: accent color, scheme style, contrast, light/dark/system theme (section 8.1).
@@ -456,9 +456,10 @@ The entire palette is built at runtime from a single **seed color** (MD3 dynamic
 
 - Window size classes: compact < 600, medium 600–839, expanded ≥ 840.
 - Touch targets at least 48dp, visible focus ring, WCAG AA contrast (generated palette checked in tests).
-- **Deck workspace density**: an expressive tonal header with compact language and counts, followed by a flat word list. The selected deck name is the primary heading. On compact and medium widths the deck library and deck detail are separate views, with an explicit back action; expanded screens show both. Import/export, rename, creation, and AI enrichment open only on request in accessible dialogs/sheets. Empty decks offer adding a word or importing immediately. Account details and sign-out stay in the account menu. Keep all existing capabilities and permissions.
+- **Deck workspace density**: a compact tonal header with language, counts, and a Study split button followed by a flat word list. Secondary deck actions live in one menu; word deletion is available when editing. The selected deck name is the primary heading. On compact and medium widths the deck library and deck detail are separate views, with an explicit back action; expanded screens show both. Import/export, rename, creation, and AI enrichment open only on request in accessible dialogs/sheets. Empty decks offer adding a word or importing immediately. Account details and sign-out stay in the account menu. Keep all existing capabilities and permissions.
 - **Compact navigation and secondary screens**: keep the principal destinations in a safe-area-aware bottom bar, with administrative access in the account menu on smaller screens. Keep settings, analytics, and friends on flat, self-sizing surfaces, using expressive accents for primary actions and meaningful metrics rather than framing every group as a card.
 - **Navigation and task hierarchy**: center expanded rail destinations vertically, keeping the first and last reachable on short screens. Separate studying from deck management; keep direction choices on demand and distinguish grouped subdecks from words directly in the deck. In analytics, lead with the daily picture and let learners open activity and detailed memory metrics when needed; no metric is removed.
+- **Shared page layout**: align page starts, use the same type scale and spacing on all authenticated routes, and keep only the current task prominent. Settings leave daily limits visible and disclose advanced scheduling on demand. Study separates the prompt from the controls and reveals feedback in place.
 
 ### 8.6 Implementation
 - There is no official web component library for MD3 Expressive at planning time (`@material/web` is in maintenance mode and lacks Expressive). So we build a small UI kit in `web/src/ui/`:
@@ -513,8 +514,8 @@ GET    /jobs/{id}                background job status and progress
 
 GET    /study/queue?deck_id=&limit=50   cards + interval previews
 POST   /study/queue/next               {deck_id, limit, exclude_card_ids} next batch, excluding cards already in this session
-POST   /study/choice-options      {card_id} → {choices: [4 strings]} (owned active New card only; one correct answer plus three distinct distractors from the same actual deck and direction, excluding accepted answers; 409 if unavailable)
-POST   /study/check-answer        {card_id, answer, mode?: typing|choice} → {match: exact|typo|article|wrong, suggested_rating} (default mode: typing; choice is exact=Good, otherwise Again)
+POST   /study/choice-options      {card_id} → {choices: [2–4 strings], article_prompt?} (active card; article options or distinct distractors from the same actual deck and direction, excluding accepted answers; 409 if unavailable)
+POST   /study/check-answer        {card_id, answer, mode?: typing|choice} → {match: exact|typo|article|wrong, suggested_rating, correct_answer?} (default mode: typing; choice is exact=Good, otherwise Again; article feedback includes the noun with its article)
 POST   /study/review             {id(uuid), card_id, rating, mode, reviewed_at, duration_ms}
 POST   /study/undo               {review_id}
 POST   /cards/{id}/suspend | /unsuspend | /reset

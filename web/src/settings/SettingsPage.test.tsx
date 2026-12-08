@@ -45,11 +45,19 @@ describe('study settings', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
     render(<ThemeProvider><QueryClientProvider client={queryClient}><SettingsPage settings={settings} /></QueryClientProvider></ThemeProvider>);
+    expect(screen.getByLabelText(t('newCardsPerDay'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: t('saveSettings') })).toBeNull();
+    const advanced = screen.getByText(t('advancedScheduling'));
+    expect(advanced.closest('details')).toHaveProperty('open', false);
+    await user.click(advanced);
     const retention = screen.getByLabelText(t('desiredRetention'));
     await user.clear(retention);
     await user.type(retention, '1');
+    await user.click(advanced);
+    expect(advanced.closest('details')).toHaveProperty('open', false);
     await user.click(screen.getByRole('button', { name: t('saveSettings') }));
-    expect(await screen.findByText(t('invalidRequestRetention'))).toBeTruthy();
+    expect(advanced.closest('details')).toHaveProperty('open', true);
+    expect(screen.getByText(t('invalidRequestRetention'))).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
 
     await user.clear(retention);
@@ -105,6 +113,7 @@ describe('study settings', () => {
     expect(screen.getByRole('button', { name: t('swamp') }).getAttribute('aria-pressed')).toBe('false');
     expect(dayStart.value).toBe('6');
     expect((screen.getByLabelText(t('maxReviewsPerDay')) as HTMLInputElement).value).toBe('250');
+    await user.click(screen.getByText(t('themePreviewToggle')));
     const preview = screen.getByRole('group', { name: t('appearancePreview') }).querySelector<HTMLElement>('.settings-appearance-preview');
     const palette = createThemePalette({ seed: '#006874', mode: 'dark', variant: 'fidelity', contrastLevel: 0 }, 'dark');
     expect(preview?.style.colorScheme).toBe('dark');
@@ -127,6 +136,7 @@ describe('study settings', () => {
     const queryClient = new QueryClient();
     const user = userEvent.setup();
     render(<ThemeProvider><QueryClientProvider client={queryClient}><SettingsPage settings={{ ...settings, theme_mode: 'light' }} /></QueryClientProvider></ThemeProvider>);
+    await user.click(screen.getByText(t('themePreviewToggle')));
     const preview = screen.getByRole('group', { name: t('appearancePreview') }).querySelector<HTMLElement>('.settings-appearance-preview');
 
     expect(preview?.style.colorScheme).toBe('light');

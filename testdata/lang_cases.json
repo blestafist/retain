@@ -2,6 +2,22 @@
   "format": "retain/lang-cases/v1",
   "cases": [
     {
+      "name": "fixed German article choice is correct",
+      "mode": "choice",
+      "expected": "die",
+      "answer": "die",
+      "match": "exact",
+      "suggested_rating": 3
+    },
+    {
+      "name": "wrong German article choice is rated Again",
+      "mode": "choice",
+      "expected": "die",
+      "answer": "das",
+      "match": "wrong",
+      "suggested_rating": 1
+    },
+    {
       "name": "german unicode nfc and case folding",
       "language": "de",
       "expected": "schön",
