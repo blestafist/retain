@@ -10,6 +10,7 @@ import {
   type PatchNoteRequest,
   type TargetLanguage,
 } from '../api/content';
+import { studyModes } from '../api/study';
 import { t } from '../i18n/en';
 import { Button } from '../ui/Button';
 import { WorkspaceDialog } from '../ui/WorkspaceDialog';
@@ -93,18 +94,6 @@ function errorMessage(error: unknown): string {
 function wordCount(count: number, includesSubdecks: boolean) {
   const words = count === 1 ? t('oneDeckWord') : t('deckWordCount').replace('{count}', numberFormat.format(count));
   return includesSubdecks ? t('deckWordTotal').replace('{words}', words) : words;
-}
-
-function DeckArtwork() {
-  return (
-    <svg className="deck-artwork" viewBox="0 0 256 240" aria-hidden="true" focusable="false">
-      <path className="deck-art-orbit" d="M6 182C-2 159 49 112 123 77S250 38 258 61s-46 73-120 108S14 205 6 182Z" />
-      <path className="deck-art-card-back" d="M108 40h85a25 25 0 0 1 25 25v91a25 25 0 0 1-25 25h-85a25 25 0 0 1-25-25V65a25 25 0 0 1 25-25Z" transform="rotate(17 150 110)" />
-      <rect className="deck-art-card-front" x="44" y="63" width="116" height="138" rx="28" transform="rotate(-16 102 132)" />
-      <path className="deck-art-lines" d="M70 123h64m-64 19h42m-42 19h26" transform="rotate(-16 102 132)" />
-      <path className="deck-art-spark" d="M203 128c0 23 10 33 33 33-23 0-33 10-33 33 0-23-10-33-33-33 23 0 33-10 33-33ZM48 40c0 12 6 18 18 18-12 0-18 6-18 18 0-12-6-18-18-18 12 0 18-6 18-18Z" />
-    </svg>
-  );
 }
 
 function DeckEntry({ deck, selected, onSelect }: { deck: DeckNode; selected?: boolean; onSelect: (deck: DeckNode, opener: HTMLButtonElement) => void }) {
@@ -224,12 +213,12 @@ function NoteFields({ note, prefix, onTermChange }: { note?: Note; prefix: strin
   );
 }
 
-export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
+export function DecksWorkspace({ ownerId = 0, initialDeckId = null }: { ownerId?: number; initialDeckId?: string | null }) {
   const expanded = useSyncExternalStore(subscribeViewport, isExpanded);
   const decksQuery = useDecks();
   const llmStatusQuery = useLlmStatus();
   const decks = decksQuery.data ?? [];
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(initialDeckId);
   const [createMode, setCreateMode] = useState<CreateMode>(null);
   const [panel, setPanel] = useState<DeckPanel>(null);
   const [panelDirty, setPanelDirty] = useState(false);
@@ -249,6 +238,7 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
   const viewFocus = useRef<'detail' | 'library' | null>(null);
   const selectedDeck = findDeck(decks, selectedId);
   const notesQuery = useDeckNotes(selectedDeck?.id ?? null);
+  const noteBeingEdited = notesQuery.data?.find((note) => String(note.id) === String(editingNote));
   const createDeckMutation = useCreateDeck();
   const patchDeckMutation = usePatchDeck();
   const deleteDeckMutation = useDeleteDeck();
@@ -257,7 +247,8 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
   const deleteNoteMutation = useDeleteNote();
 
   useEffect(() => {
-    if (selectedId && !findDeck(decks, selectedId)) {
+    if (!decksQuery.data) return;
+    if (selectedId && !selectedDeck) {
       setSelectedId(null);
       setEditingNote(null);
       setPanel(null);
@@ -265,8 +256,8 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
       setPanelBusy(false);
       setCreateMode(null);
     }
-    if (expanded && !selectedId && decks[0]) setSelectedId(String(decks[0].id));
-  }, [decks, expanded, selectedId]);
+    if (expanded && !selectedId && decksQuery.data[0]) setSelectedId(String(decksQuery.data[0].id));
+  }, [decksQuery.data, expanded, selectedDeck, selectedId]);
 
   useEffect(() => {
     if (viewFocus.current === 'detail' && selectedDeck && !expanded) detailHeading.current?.focus();
@@ -426,7 +417,12 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
 
   function removeNote(note: Note) {
     if (!window.confirm(t('confirmDeleteNote').replace('{term}', note.term))) return;
-    if (selectedDeck) deleteNoteMutation.mutate({ deckId: selectedDeck.id, id: note.id });
+    if (selectedDeck) deleteNoteMutation.mutate({ deckId: selectedDeck.id, id: note.id }, {
+      onSuccess: () => {
+        taskOpener.current = detailHeading.current;
+        setEditingNote(null);
+      },
+    });
   }
 
   const pair = selectedDeck ? languagePair(decks, selectedDeck) : undefined;
@@ -434,9 +430,11 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
   const hasSubdecks = !!selectedDeck?.children.length;
   const showWords = !hasSubdecks || !notesQuery.isSuccess || notesQuery.data.length > 0;
   const LibraryHeading = expanded && selectedDeck ? 'h2' : 'h1';
+  const studyHref = selectedDeck ? `/study?deck=${encodeURIComponent(selectedDeck.id)}` : '';
+  const editingBusy = patchNoteMutation.isPending || deleteNoteMutation.isPending;
 
   return (
-    <section className="deck-workspace" aria-label={t('decksWorkspace')}>
+    <section className="workspace-page" aria-label={t('decksWorkspace')}>
       {decksQuery.isPending && <p role="status" className="text-on-surface-variant">{t('loadingDecks')}</p>}
       {decksQuery.isError && (
         <div role="alert" className="space-y-3 rounded-2xl bg-error-container p-4 text-on-error-container">
@@ -446,14 +444,14 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
       )}
 
       {!decksQuery.isPending && !decksQuery.isError && (
-        <div className="deck-workspace-layout">
+        <div className="deck-workspace-layout" data-detail={!!selectedDeck}>
           <section hidden={!expanded && !!selectedDeck} className="deck-sidebar" aria-labelledby="deck-list-heading">
-            <div className="deck-sidebar-heading page-intro">
+            <header className="deck-sidebar-heading page-intro">
               <LibraryHeading id="deck-list-heading" ref={libraryHeading} tabIndex={-1}>{t('deckLibrary')}</LibraryHeading>
               {!expanded && decks.length > 0 && <p>{t('deckLibraryHint')}</p>}
-            </div>
+            </header>
             <div className="deck-library-actions">
-              <Button type="button" onClick={() => beginCreate('root')}><DeckGlyph name="plus" />{t('newDeck')}</Button>
+              <Button type="button" variant={decks.length ? 'tonal' : 'filled'} onClick={() => beginCreate('root')}><DeckGlyph name="plus" />{t('newDeck')}</Button>
               <button type="button" className="deck-library-import workspace-icon-button" aria-label={t('importExport')} title={t('importExport')} onClick={() => openPanel('transfer')}><DeckGlyph name="transfer" /></button>
             </div>
             {decks.length === 0 ? <div className="deck-library-empty"><span className="deck-empty-icon"><DeckGlyph name="deck" /></span><p>{t('noDecks')}</p></div> : (
@@ -504,30 +502,39 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
               <section className="deck-detail" aria-labelledby="selected-deck-heading">
                 {!expanded && <button type="button" className="deck-back" onClick={showLibrary}><DeckGlyph name="back" />{t('backToDecks')}</button>}
                 <header className="deck-detail-header">
-                  <div className="deck-heading-copy">
-                     <p className="deck-language"><DeckGlyph name={hasSubdecks ? 'folder' : 'deck'} />{pair ?? t('languagePairNotSet')}</p>
+                  <div className="deck-heading-copy page-intro">
+                    <p className="deck-language">{pair ?? t('languagePairNotSet')}</p>
                     <h1 id="selected-deck-heading" ref={detailHeading} tabIndex={-1}>{selectedDeck.name}</h1>
                     {counts && <ul className="deck-count-summary">
-                       <li>{wordCount(counts.notes, hasSubdecks)}</li>
+                      <li>{wordCount(counts.notes, hasSubdecks)}</li>
                       <li>{t('deckNewCount').replace('{count}', numberFormat.format(counts.new))}</li>
                       <li>{t('deckLearningCount').replace('{count}', numberFormat.format(counts.learning))}</li>
                       <li>{t('deckDueCount').replace('{count}', numberFormat.format(counts.due))}</li>
                     </ul>}
                   </div>
-                  <DeckArtwork />
-                   <div className="deck-header-actions">
-                     <a className="deck-study-link" href={`/study?deck=${encodeURIComponent(selectedDeck.id)}`}><DeckGlyph name="play" />{t('study')}</a>
-                     {selectedDeck.canEdit !== false && <button type="button" className="workspace-icon-button deck-direction-button" aria-label={t('studyDirection')} title={t('studyDirection')} onClick={() => openPanel('direction')}><DeckGlyph name="direction" /></button>}
-                     {selectedDeck.canEdit !== false && <DropdownMenu.Root>
-                       <DropdownMenu.Trigger ref={deckActionsTrigger} className="workspace-icon-button deck-more-button" aria-label={t('deckActions')}><DeckGlyph name="more" /></DropdownMenu.Trigger>
-                       <DropdownMenu.Portal><DropdownMenu.Content className="deck-actions-menu" align="end" sideOffset={8} collisionPadding={12}>
+                  <div className="deck-header-actions">
+                    <div className="deck-study-split">
+                      <a className="deck-study-link" href={studyHref}><DeckGlyph name="play" />{t('study')}</a>
+                      <DropdownMenu.Root>
+                        <DropdownMenu.Trigger className="workspace-icon-button deck-mode-button" aria-label={t('chooseMode')} title={t('chooseMode')}><DeckGlyph name="down" /></DropdownMenu.Trigger>
+                        <DropdownMenu.Portal><DropdownMenu.Content className="deck-actions-menu" align="end" sideOffset={8} collisionPadding={12}>
+                          {studyModes.map(({ mode, label }) => <DropdownMenu.Item key={mode} asChild>
+                            <a href={mode === 'flip' ? studyHref : `${studyHref}&mode=${mode}`}>{t(label)}</a>
+                          </DropdownMenu.Item>)}
+                        </DropdownMenu.Content></DropdownMenu.Portal>
+                      </DropdownMenu.Root>
+                    </div>
+                    {selectedDeck.canEdit !== false && <DropdownMenu.Root>
+                        <DropdownMenu.Trigger ref={deckActionsTrigger} className="workspace-icon-button deck-more-button" aria-label={t('deckActions')}><DeckGlyph name="more" /></DropdownMenu.Trigger>
+                        <DropdownMenu.Portal><DropdownMenu.Content className="deck-actions-menu" align="end" sideOffset={8} collisionPadding={12}>
+                          <DropdownMenu.Item onSelect={() => openPanel('direction')}><DeckGlyph name="direction" />{t('studyDirection')}</DropdownMenu.Item>
                          <DropdownMenu.Item onSelect={() => openPanel('rename')}><DeckGlyph name="edit" />{t('renameDeck')}</DropdownMenu.Item>
                          <DropdownMenu.Item onSelect={() => beginCreate('child')}><DeckGlyph name="subdeck" />{t('addChildDeck')}</DropdownMenu.Item>
                          <DropdownMenu.Item onSelect={() => openPanel('transfer')}><DeckGlyph name="transfer" />{t('importExport')}</DropdownMenu.Item>
                          {ownerId > 0 && <DropdownMenu.Item onSelect={() => openPanel('enrich')}><DeckGlyph name="sparkle" />{t('deckEnrichment')}</DropdownMenu.Item>}
                          <DropdownMenu.Separator />
                          <DropdownMenu.Item className="deck-action-destructive" onSelect={() => removeDeck(selectedDeck)}><DeckGlyph name="delete" />{t('deleteDeck')}</DropdownMenu.Item>
-                      </DropdownMenu.Content></DropdownMenu.Portal>
+                        </DropdownMenu.Content></DropdownMenu.Portal>
                     </DropdownMenu.Root>}
                   </div>
                 </header>
@@ -564,7 +571,7 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
                    <div className="deck-words-heading"><h2 id="deck-subdecks-heading">{t('subdecks')}</h2>
                      {!showWords && selectedDeck.canEdit !== false && <Button type="button" variant="tonal" onClick={() => openPanel('add')}><DeckGlyph name="plus" />{t('addNote')}</Button>}
                    </div>
-                   {hasSubdecks && <p className="deck-group-scope">{t('deckGroupScope')}</p>}
+                    <p className="deck-group-scope">{t('deckGroupScope')}</p>
                    <ul className="deck-subdeck-list">
                      {selectedDeck.children.map((deck) => <li key={deck.id}><DeckEntry deck={deck} onSelect={selectDeck} /></li>)}
                    </ul>
@@ -581,29 +588,18 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
                     <ul className="deck-note-list m-0 list-none p-0" aria-label={t('noteList')}>
                       {notesQuery.data.map((note) => (
                         <li key={String(note.id)} className="deck-note">
-                          {String(editingNote) === String(note.id) ? (
-                            <form onSubmit={(event) => submitNoteUpdate(event, note)} className="space-y-4" aria-label={t('editNote')}>
-                              <NoteFields note={note} prefix={`edit-${note.id}`} />
-                              {patchNoteMutation.isError && <p role="alert" className="m-0 text-error">{errorMessage(patchNoteMutation.error)}</p>}
-                              <div className="flex flex-wrap gap-3">
-                                <Button type="submit" disabled={patchNoteMutation.isPending}>{t(patchNoteMutation.isPending ? 'savingNote' : 'saveNote')}</Button>
-                                <Button type="button" variant="tonal" onClick={() => setEditingNote(null)}>{t('cancel')}</Button>
-                              </div>
-                            </form>
-                          ) : (
-                            <div className="deck-note-content">
-                              <div className="deck-note-words min-w-0">
-                                <p className="deck-note-term m-0 break-words text-on-surface">{note.term}</p>
-                                <p className="deck-note-translation m-0 break-words text-on-surface-variant">{note.translation}</p>
-                                {note.example && <p className="m-0 mt-2 break-words text-sm text-on-surface-variant">{note.example}</p>}
-                                {note.tags && note.tags.length > 0 && <p className="m-0 mt-2 break-words text-sm text-on-surface-variant">{t('tags')}: {note.tags.join(', ')}</p>}
-                              </div>
-                              {selectedDeck.canEdit !== false && <div className="flex gap-2">
-                                <Button type="button" variant="tonal" onClick={() => setEditingNote(note.id)}>{t('edit')}</Button>
-                                 <button type="button" aria-label={`${t('deleteNote')} ${note.term}`} title={t('deleteNote')} onClick={() => removeNote(note)} className="inline-flex min-h-12 min-w-12 items-center justify-center rounded-full text-on-surface-variant hover:bg-error-container hover:text-on-error-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"><DeckGlyph name="delete" /></button>
-                              </div>}
-                            </div>
-                          )}
+                           <div className="deck-note-words min-w-0">
+                             <p className="deck-note-term">{note.term}</p>
+                             <p className="deck-note-translation">{note.translation}</p>
+                             {note.example && <p className="text-sm text-on-surface-variant">{note.example}</p>}
+                             {!!note.tags?.length && <p className="text-sm text-on-surface-variant">{t('tags')}: {note.tags.join(', ')}</p>}
+                           </div>
+                           {selectedDeck.canEdit !== false && <button type="button" className="workspace-icon-button" aria-label={`${t('editNote')}: ${note.term}`} title={t('editNote')} onClick={() => {
+                             rememberTaskOpener();
+                             patchNoteMutation.reset();
+                             deleteNoteMutation.reset();
+                             setEditingNote(note.id);
+                           }}><DeckGlyph name="edit" /></button>}
                         </li>
                       ))}
                     </ul>
@@ -613,8 +609,18 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
                        {selectedDeck.canEdit !== false && <p>{t('emptyDeckHint')}</p>}
                        {selectedDeck.canEdit !== false && <button type="button" className="deck-import-action" onClick={() => openPanel('transfer')}><DeckGlyph name="import" />{t('importDeck')}</button>}
                    </div>)}
-                   {deleteNoteMutation.isError && <p role="alert" className="m-0 text-error">{errorMessage(deleteNoteMutation.error)}</p>}
-                   </>}
+                    </>}
+
+                   {selectedDeck.canEdit !== false && <WorkspaceDialog open={!!noteBeingEdited} onOpenChange={(open) => { if (!open && !editingBusy) setEditingNote(null); }} title={t('editNote')} returnFocusRef={taskOpener}>
+                     {noteBeingEdited && <form onSubmit={(event) => submitNoteUpdate(event, noteBeingEdited)} className="space-y-4" aria-label={t('editNote')}>
+                       <NoteFields note={noteBeingEdited} prefix={`edit-${noteBeingEdited.id}`} />
+                       {(patchNoteMutation.isError || deleteNoteMutation.isError) && <p role="alert" className="m-0 text-error">{errorMessage(deleteNoteMutation.error ?? patchNoteMutation.error)}</p>}
+                       <div className="deck-edit-actions">
+                         <Button type="submit" disabled={editingBusy}>{t(patchNoteMutation.isPending ? 'savingNote' : 'saveNote')}</Button>
+                         <button type="button" className="deck-delete-note" disabled={editingBusy} onClick={() => removeNote(noteBeingEdited)}><DeckGlyph name="delete" />{t('deleteNote')}</button>
+                       </div>
+                     </form>}
+                   </WorkspaceDialog>}
 
                   {selectedDeck.canEdit !== false && <WorkspaceDialog key={String(selectedDeck.id)} open={panel === 'add'} onOpenChange={(open) => { if (!open) setPanel(null); }} title={t('addNote')} returnFocusRef={taskOpener}>
                     <form ref={newNoteForm} onSubmit={submitNote} className="space-y-4" aria-label={t('addNote')}>
@@ -640,7 +646,7 @@ export function DecksWorkspace({ ownerId = 0 }: { ownerId?: number }) {
                   />
                 </WorkspaceDialog>}
               </section>
-            ) : expanded && <div className="deck-library-art" aria-hidden="true"><DeckArtwork /></div>}
+            ) : null}
             <WorkspaceDialog open={panel === 'transfer'} onOpenChange={closePanel} title={t('importExport')} returnFocusRef={taskOpener}>
               <ImportPanel decks={decks} selectedDeck={selectedDeck?.canEdit === false ? undefined : selectedDeck} onDirtyChange={setPanelDirty} onBusyChange={setPanelBusy} />
             </WorkspaceDialog>

@@ -14,6 +14,33 @@
   border-block-start: 1px solid var(--md-sys-color-outline-variant);
 }
 
+.settings-save-bar {
+  position: sticky;
+  bottom: calc(var(--app-nav-inset, 0px) + 0.75rem);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 1rem;
+  padding: 0.75rem;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-large);
+  background: var(--md-sys-color-surface-container);
+  overflow-wrap: anywhere;
+}
+.settings-save-bar:empty { display: none; }
+
+.settings-disclosure > summary {
+  min-height: 3rem;
+  padding-block: 0.75rem;
+  color: var(--md-sys-color-primary);
+  cursor: pointer;
+  font: var(--md-sys-typescale-label-large);
+}
+
 .settings-section > header h2 {
   margin: 0;
   font: var(--md-sys-typescale-title-medium-emphasized);
@@ -27,7 +54,7 @@
 
 .settings-field-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: 0.875rem 1rem;
 }
 
@@ -40,6 +67,7 @@
     grid-template-columns: minmax(10rem, 1fr) minmax(0, 2.7fr);
     gap: 1.5rem;
   }
+  .settings-advanced { grid-column: 2; }
 }
 
 .settings-field {
@@ -113,6 +141,7 @@
 
 .settings-field:focus-visible,
 .settings-swatch:focus-visible,
+.settings-disclosure > summary:focus-visible,
 .settings-check-row:has(:focus-visible) {
   outline: 2px solid var(--md-sys-color-primary);
   outline-offset: 2px;

@@ -15,9 +15,9 @@ function jsonResponse(body?: unknown, status = 200) {
   });
 }
 
-function renderWorkspace(ownerId = 0) {
+function renderWorkspace(ownerId = 0, initialDeckId?: string) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  const result = render(<QueryClientProvider client={queryClient}><DecksWorkspace ownerId={ownerId} /></QueryClientProvider>);
+  const result = render(<QueryClientProvider client={queryClient}><DecksWorkspace ownerId={ownerId} initialDeckId={initialDeckId} /></QueryClientProvider>);
   return { ...result, queryClient };
 }
 
@@ -85,6 +85,10 @@ describe('DecksWorkspace', () => {
     expect(within(deckList).getByRole('button', { name: 'Chapter 1' }).getAttribute('aria-current')).toBe('true');
     expect(within(deckList).getByRole('button', { name: /German course/ }).getAttribute('aria-current')).toBeNull();
     expect(screen.getByRole('link', { name: t('study') }).getAttribute('href')).toBe('/study?deck=43');
+    await user.click(screen.getByRole('button', { name: t('chooseMode') }));
+    expect(screen.getByRole('menuitem', { name: t('choiceMode') }).getAttribute('href')).toBe('/study?deck=43&mode=choice');
+    expect(screen.getByRole('menuitem', { name: t('typingMode') }).getAttribute('href')).toBe('/study?deck=43&mode=typing');
+    await user.keyboard('{Escape}');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/jobs/'))).toBe(false);
 
     await user.click(screen.getByRole('button', { name: t('deckActions') }));
@@ -134,7 +138,22 @@ describe('DecksWorkspace', () => {
     expect(document.activeElement).toBe(deck);
   });
 
-  it('links straight to subdecks and opens study direction outside the action menu', async () => {
+  it('restores a deck directly on narrow screens after returning from study', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/decks') return jsonResponse([{ id: 42, name: 'German course', children: [{ id: 43, name: 'Chapter 1', parent_id: 42 }] }]);
+      if (url === '/api/v1/decks/43/notes') return jsonResponse([]);
+      if (url === '/api/v1/llm/status') return jsonResponse({ enabled: false });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    renderWorkspace(0, '43');
+
+    expect(await screen.findByRole('heading', { name: 'Chapter 1', level: 1 })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: t('deckLibrary') })).toBeNull();
+  });
+
+  it('links straight to subdecks and keeps study direction in deck actions', async () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === '/api/v1/decks') return jsonResponse([{
@@ -156,16 +175,15 @@ describe('DecksWorkspace', () => {
     await user.click(within(subdecks).getByRole('button', { name: 'Chapter 1' }));
     expect(await screen.findByRole('heading', { name: 'Chapter 1', level: 1 })).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: t('deckActions') }));
-    expect(screen.queryByRole('menuitemradio')).toBeNull();
-    await user.keyboard('{Escape}');
-    const directionButton = screen.getByRole('button', { name: t('studyDirection') });
-    await user.click(directionButton);
+    expect(screen.queryByRole('button', { name: t('studyDirection') })).toBeNull();
+    const actions = screen.getByRole('button', { name: t('deckActions') });
+    await user.click(actions);
+    await user.click(screen.getByRole('menuitem', { name: t('studyDirection') }));
     const dialog = screen.getByRole('dialog', { name: t('studyDirection') });
     await user.selectOptions(within(dialog).getByRole('combobox'), 'both');
     await user.click(within(dialog).getByRole('button', { name: t('saveDeck') }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(document.activeElement).toBe(directionButton);
+    expect(document.activeElement).toBe(actions);
     const patch = fetchMock.mock.calls.find(([url, init]) => String(url) === '/api/v1/decks/43' && init?.method === 'PATCH');
     expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ reverse_cards: true, reverse_only: false });
   });
@@ -447,8 +465,9 @@ describe('DecksWorkspace', () => {
     expect(screen.queryByRole('form', { name: t('addNote'), hidden: true })).toBeNull();
     expect(screen.queryByText(t('deckEnrichmentHint'))).toBeNull();
     expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
-    expect(screen.queryByRole('button', { name: t('edit') })).toBeNull();
-    expect(screen.queryByRole('button', { name: `${t('deleteNote')} Wort` })).toBeNull();
+    expect(screen.queryByRole('button', { name: `${t('editNote')}: Wort` })).toBeNull();
+    expect(screen.queryByRole('button', { name: t('deleteNote') })).toBeNull();
+    expect(screen.getByRole('button', { name: t('chooseMode') })).toBeTruthy();
     expect(screen.queryByRole('button', { name: `${t('deleteDeck')} A friend’s deck` })).toBeNull();
   });
 
@@ -527,7 +546,9 @@ describe('DecksWorkspace', () => {
 
     const noteRow = screen.getByText('Hallo').closest('li');
     expect(noteRow).not.toBeNull();
-    await user.click(within(noteRow as HTMLElement).getByRole('button', { name: t('edit') }));
+    expect(screen.queryByRole('button', { name: t('deleteNote') })).toBeNull();
+    const edit = within(noteRow as HTMLElement).getByRole('button', { name: `${t('editNote')}: Hallo` });
+    await user.click(edit);
     const editForm = screen.getByRole('form', { name: t('editNote') });
     await user.clear(within(editForm).getByLabelText(t('translation')));
     await user.type(within(editForm).getByLabelText(t('translation')), 'Hello');
@@ -536,7 +557,9 @@ describe('DecksWorkspace', () => {
     const updateCall = fetchMock.mock.calls.find(([url, init]) => String(url) === '/api/v1/notes/501' && init?.method === 'PATCH');
     expect(JSON.parse(String(updateCall?.[1]?.body))).toMatchObject({ translation: 'Hello', tags: ['greeting', 'common'] });
 
-    await user.click(screen.getByRole('button', { name: `${t('deleteNote')} Hallo` }));
+    await waitFor(() => expect(document.activeElement).toBe(edit));
+    await user.click(edit);
+    await user.click(within(screen.getByRole('dialog', { name: t('editNote') })).getByRole('button', { name: t('deleteNote') }));
     await waitFor(() => expect(screen.queryByText('Hallo')).toBeNull());
     expect(fetchMock.mock.calls.some(([url, init]) => String(url) === '/api/v1/notes/501' && init?.method === 'DELETE')).toBe(true);
 

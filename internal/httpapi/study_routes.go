@@ -65,9 +65,7 @@ func studyChoiceOptionsHandler(authService *auth.Service, service *study.Service
 			writeStudyError(w, err)
 			return
 		}
-		if err := WriteJSON(w, http.StatusOK, struct {
-			Choices []string `json:"choices"`
-		}{Choices: choices}); err != nil {
+		if err := WriteJSON(w, http.StatusOK, choices); err != nil {
 			writeInternalError(w)
 		}
 	}

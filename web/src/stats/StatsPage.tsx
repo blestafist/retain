@@ -736,7 +736,7 @@ export function StatsPage({ timezone = Intl.DateTimeFormat().resolvedOptions().t
   const overview = overviewQuery.data;
 
   return (
-    <div className="analytics-page">
+    <div className="workspace-page analytics-page">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <header className="page-intro">
           <h1 id="stats-page-heading">{t('statsHeading')}</h1>

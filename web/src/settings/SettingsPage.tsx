@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiError, patchMeSettings, type MeResponse, type UserSettings, type UserSettingsPatch } from '../api/client';
 import { meQueryKey } from '../auth/session';
@@ -202,6 +202,7 @@ export function SettingsPage({ settings }: { settings: UserSettings }) {
   const savedDraft = createDraft(settings);
   const draft = { ...savedDraft, ...edits };
   const [showValidation, setShowValidation] = useState(false);
+  const advanced = useRef<HTMLDetailsElement>(null);
   const [saved, setSaved] = useState(false);
   const { settings: theme } = useTheme();
   const { variant, contrastLevel, seed: savedSeed } = themeFromServer(settings) ?? theme;
@@ -249,6 +250,9 @@ export function SettingsPage({ settings }: { settings: UserSettings }) {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setShowValidation(true);
+    if (advanced.current && (errors.requestRetention || errors.maximumInterval || errors.learningSteps || errors.relearningSteps)) {
+      advanced.current.open = true;
+    }
     if (hasErrors || !hasChanges) return;
     mutation.mutate(patch);
   }
@@ -258,56 +262,13 @@ export function SettingsPage({ settings }: { settings: UserSettings }) {
   }
 
   return (
-    <div className="mx-auto grid w-full min-w-0 max-w-4xl gap-6">
+    <div className="workspace-page">
       <header className="page-intro">
         <h1 id="settings-title">{t('settingsHeading')}</h1>
         <p>{t('settingsDescription')}</p>
       </header>
 
       <form aria-labelledby="settings-title" noValidate onSubmit={submit} className="settings-form">
-        <section aria-labelledby="appearance-settings-heading" className="settings-section">
-          <header>
-            <h2 id="appearance-settings-heading">{t('appearanceSettings')}</h2>
-            <p>{t('appearanceSettingsDescription')}</p>
-          </header>
-          <div className="grid min-w-0 gap-4">
-            <fieldset className="m-0 min-w-0 border-0 p-0" aria-describedby="accent-color-hint">
-              <legend className="mb-1 text-sm font-medium">{t('accentColor')}</legend>
-              <div className="flex flex-wrap gap-1">
-                {swatches.map((preset) => {
-                  const selected = draft.themeSeed === preset.seed;
-                  return (
-                    <button key={preset.id} type="button" aria-pressed={selected} aria-label={t(preset.id as TranslationKey)} title={t(preset.id as TranslationKey)} disabled={mutation.isPending}
-                      onClick={() => updateDraft('themeSeed', preset.seed)}
-                      className="settings-swatch"
-                      style={{ color: preset.colors['on-primary'] }}>
-                      <span aria-hidden="true" style={{ background: preset.colors.primary }}>
-                        {selected && <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="m5 12 4 4L19 6" /></svg>}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p id="accent-color-hint" className="m-0 mt-1 text-sm text-on-surface-variant">{t('accentColorHint')}</p>
-            </fieldset>
-            <div className={fieldLabelClass}>
-              <label htmlFor="theme-mode" className="font-medium">{t('themeMode')}</label>
-              <select
-                id="theme-mode"
-                aria-describedby="theme-mode-hint"
-                disabled={mutation.isPending}
-                value={draft.themeMode}
-                onChange={(event) => updateDraft('themeMode', event.target.value as UserSettings['theme_mode'])}
-                className={`${fieldClass} max-w-60`}
-              >
-                {(['light', 'dark', 'system'] as const).map((mode) => <option key={mode} value={mode}>{t(mode)}</option>)}
-              </select>
-              <p id="theme-mode-hint" className="m-0 text-sm text-on-surface-variant">{t('themeModeHint')}</p>
-            </div>
-            <AppearancePreview palette={previewPalette} mode={previewMode} />
-          </div>
-        </section>
-
         <section aria-labelledby="learning-settings-heading" className="settings-section">
           <header>
             <h2 id="learning-settings-heading">{t('learningSettings')}</h2>
@@ -352,67 +313,72 @@ export function SettingsPage({ settings }: { settings: UserSettings }) {
               <p id="max-reviews-per-day-hint" className="m-0 text-sm text-on-surface-variant">{t('maxReviewsPerDayHint')}</p>
               {showValidation && errors.maxReviewsPerDay && <span id="max-reviews-per-day-error" className="text-sm text-error">{errors.maxReviewsPerDay}</span>}
             </div>
-            <div className={fieldLabelClass}>
-              <label htmlFor="request-retention" className="font-medium">{t('desiredRetention')}</label>
-              <input
-                id="request-retention"
-                type="number"
-                inputMode="decimal"
-                min="0.01"
-                max="0.99"
-                step="0.01"
-                required
-                disabled={mutation.isPending}
-                value={draft.requestRetention}
-                aria-invalid={showValidation && errors.requestRetention ? 'true' : undefined}
-                aria-describedby={describedBy('request-retention', showValidation ? errors.requestRetention : undefined)}
-                onChange={(event) => updateDraft('requestRetention', event.target.value)}
-                className={fieldClass}
-              />
-              <p id="request-retention-hint" className="m-0 text-sm text-on-surface-variant">{t('desiredRetentionHint')}</p>
-              {showValidation && errors.requestRetention && <span id="request-retention-error" className="text-sm text-error">{errors.requestRetention}</span>}
-            </div>
-            <div className={fieldLabelClass}>
-              <label htmlFor="maximum-interval" className="font-medium">{t('maximumInterval')}</label>
-              <input
-                id="maximum-interval"
-                type="number"
-                inputMode="numeric"
-                min="1"
-                step="1"
-                required
-                disabled={mutation.isPending}
-                value={draft.maximumInterval}
-                aria-invalid={showValidation && errors.maximumInterval ? 'true' : undefined}
-                aria-describedby={describedBy('maximum-interval', showValidation ? errors.maximumInterval : undefined)}
-                onChange={(event) => updateDraft('maximumInterval', event.target.value)}
-                className={fieldClass}
-              />
-              <p id="maximum-interval-hint" className="m-0 text-sm text-on-surface-variant">{t('maximumIntervalHint')}</p>
-              {showValidation && errors.maximumInterval && <span id="maximum-interval-error" className="text-sm text-error">{errors.maximumInterval}</span>}
-            </div>
-            {([
-              ['learning-steps', 'learningSteps', 'learningStepsHint'],
-              ['relearning-steps', 'relearningSteps', 'relearningStepsHint'],
-            ] as const).map(([id, field, hint]) => (
-              <div key={id} className={fieldLabelClass}>
-                <label htmlFor={id} className="font-medium">{t(field)}</label>
+          </div>
+          <details ref={advanced} className="settings-disclosure settings-advanced">
+            <summary>{t('advancedScheduling')}</summary>
+            <div className="settings-field-grid">
+              <div className={fieldLabelClass}>
+                <label htmlFor="request-retention" className="font-medium">{t('desiredRetention')}</label>
                 <input
-                  id={id}
-                  type="text"
+                  id="request-retention"
+                  type="number"
+                  inputMode="decimal"
+                  min="0.01"
+                  max="0.99"
+                  step="0.01"
                   required
                   disabled={mutation.isPending}
-                  value={draft[field]}
-                  aria-invalid={showValidation && errors[field] ? 'true' : undefined}
-                  aria-describedby={describedBy(id, showValidation ? errors[field] : undefined)}
-                  onChange={(event) => updateDraft(field, event.target.value)}
+                  value={draft.requestRetention}
+                  aria-invalid={showValidation && errors.requestRetention ? 'true' : undefined}
+                  aria-describedby={describedBy('request-retention', showValidation ? errors.requestRetention : undefined)}
+                  onChange={(event) => updateDraft('requestRetention', event.target.value)}
                   className={fieldClass}
                 />
-                <p id={`${id}-hint`} className="m-0 text-sm text-on-surface-variant">{t(hint)}</p>
-                {showValidation && errors[field] && <span id={`${id}-error`} className="text-sm text-error">{errors[field]}</span>}
+                <p id="request-retention-hint" className="m-0 text-sm text-on-surface-variant">{t('desiredRetentionHint')}</p>
+                {showValidation && errors.requestRetention && <span id="request-retention-error" className="text-sm text-error">{errors.requestRetention}</span>}
               </div>
-            ))}
-          </div>
+              <div className={fieldLabelClass}>
+                <label htmlFor="maximum-interval" className="font-medium">{t('maximumInterval')}</label>
+                <input
+                  id="maximum-interval"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  step="1"
+                  required
+                  disabled={mutation.isPending}
+                  value={draft.maximumInterval}
+                  aria-invalid={showValidation && errors.maximumInterval ? 'true' : undefined}
+                  aria-describedby={describedBy('maximum-interval', showValidation ? errors.maximumInterval : undefined)}
+                  onChange={(event) => updateDraft('maximumInterval', event.target.value)}
+                  className={fieldClass}
+                />
+                <p id="maximum-interval-hint" className="m-0 text-sm text-on-surface-variant">{t('maximumIntervalHint')}</p>
+                {showValidation && errors.maximumInterval && <span id="maximum-interval-error" className="text-sm text-error">{errors.maximumInterval}</span>}
+              </div>
+              {([
+                ['learning-steps', 'learningSteps', 'learningStepsHint'],
+                ['relearning-steps', 'relearningSteps', 'relearningStepsHint'],
+              ] as const).map(([id, field, hint]) => (
+                <div key={id} className={fieldLabelClass}>
+                  <label htmlFor={id} className="font-medium">{t(field)}</label>
+                  <input
+                    id={id}
+                    type="text"
+                    required
+                    disabled={mutation.isPending}
+                    value={draft[field]}
+                    aria-invalid={showValidation && errors[field] ? 'true' : undefined}
+                    aria-describedby={describedBy(id, showValidation ? errors[field] : undefined)}
+                    onChange={(event) => updateDraft(field, event.target.value)}
+                    className={fieldClass}
+                  />
+                  <p id={`${id}-hint`} className="m-0 text-sm text-on-surface-variant">{t(hint)}</p>
+                  {showValidation && errors[field] && <span id={`${id}-error`} className="text-sm text-error">{errors[field]}</span>}
+                </div>
+              ))}
+            </div>
+          </details>
         </section>
 
         <section aria-labelledby="schedule-settings-heading" className="settings-section">
@@ -458,6 +424,52 @@ export function SettingsPage({ settings }: { settings: UserSettings }) {
               <p id="day-start-hour-hint" className="m-0 text-sm text-on-surface-variant">{t('dayStartHourHint')}</p>
               {showValidation && errors.dayStartHour && <span id="day-start-hour-error" className="text-sm text-error">{errors.dayStartHour}</span>}
             </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="appearance-settings-heading" className="settings-section">
+          <header>
+            <h2 id="appearance-settings-heading">{t('appearanceSettings')}</h2>
+            <p>{t('appearanceSettingsDescription')}</p>
+          </header>
+          <div className="grid min-w-0 gap-4">
+            <fieldset className="m-0 min-w-0 border-0 p-0" aria-describedby="accent-color-hint">
+              <legend className="mb-1 text-sm font-medium">{t('accentColor')}</legend>
+              <div className="flex flex-wrap gap-1">
+                {swatches.map((preset) => {
+                  const selected = draft.themeSeed === preset.seed;
+                  return (
+                    <button key={preset.id} type="button" aria-pressed={selected} aria-label={t(preset.id as TranslationKey)} title={t(preset.id as TranslationKey)} disabled={mutation.isPending}
+                      onClick={() => updateDraft('themeSeed', preset.seed)}
+                      className="settings-swatch"
+                      style={{ color: preset.colors['on-primary'] }}>
+                      <span aria-hidden="true" style={{ background: preset.colors.primary }}>
+                        {selected && <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="m5 12 4 4L19 6" /></svg>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p id="accent-color-hint" className="m-0 mt-1 text-sm text-on-surface-variant">{t('accentColorHint')}</p>
+            </fieldset>
+            <div className={fieldLabelClass}>
+              <label htmlFor="theme-mode" className="font-medium">{t('themeMode')}</label>
+              <select
+                id="theme-mode"
+                aria-describedby="theme-mode-hint"
+                disabled={mutation.isPending}
+                value={draft.themeMode}
+                onChange={(event) => updateDraft('themeMode', event.target.value as UserSettings['theme_mode'])}
+                className={`${fieldClass} max-w-60`}
+              >
+                {(['light', 'dark', 'system'] as const).map((mode) => <option key={mode} value={mode}>{t(mode)}</option>)}
+              </select>
+              <p id="theme-mode-hint" className="m-0 text-sm text-on-surface-variant">{t('themeModeHint')}</p>
+            </div>
+            <details className="settings-disclosure">
+              <summary>{t('themePreviewToggle')}</summary>
+              <AppearancePreview palette={previewPalette} mode={previewMode} />
+            </details>
           </div>
         </section>
 
@@ -529,13 +541,11 @@ export function SettingsPage({ settings }: { settings: UserSettings }) {
           </label>
         </section>
 
-        {mutation.isError && <p role="alert" className="rounded-xl border-s-4 border-error bg-error-container p-4 text-on-error-container">{errorMessage(mutation.error)}</p>}
-        <div className="flex flex-wrap items-center gap-3 border-t border-outline-variant pt-3">
-          <Button type="submit" disabled={mutation.isPending || (!hasChanges && !hasErrors)}>
-            {t(mutation.isPending ? 'savingSettings' : 'saveSettings')}
-          </Button>
+        <div className="settings-save-bar">
+          {(hasChanges || hasErrors || mutation.isPending) && <Button type="submit" disabled={mutation.isPending}>{t(mutation.isPending ? 'savingSettings' : 'saveSettings')}</Button>}
           {saved && <p role="status" className="text-sm text-on-surface-variant">{t('settingsSaved')}</p>}
-          {showValidation && hasErrors && <p role="alert" className="text-error">{t('settingsValidationError')}</p>}
+          {showValidation && hasErrors && <p role="alert" className="text-sm text-error">{t('settingsValidationError')}</p>}
+          {mutation.isError && <p role="alert" className="text-sm text-error">{errorMessage(mutation.error)}</p>}
         </div>
       </form>
     </div>

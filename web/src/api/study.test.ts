@@ -96,18 +96,22 @@ describe('study API', () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({ choices }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ match: 'article', suggested_rating: 2 }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ match: 'wrong', suggested_rating: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ match: 'wrong', suggested_rating: 1, correct_answer: 'die Katze' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(getStudyChoiceOptions(5)).resolves.toEqual({ choices });
     await expect(checkStudyAnswer(5, 'die Katze')).resolves.toEqual({ match: 'article', suggested_rating: 2 });
-    await expect(checkStudyAnswer(5, 'Katze', 'choice')).resolves.toEqual({ match: 'wrong', suggested_rating: 1 });
+    await expect(checkStudyAnswer(5, 'das', 'choice')).resolves.toEqual({ match: 'wrong', suggested_rating: 1, correct_answer: 'die Katze' });
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/study/choice-options');
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ card_id: 5 }));
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ card_id: 5, answer: 'die Katze' }));
-    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ card_id: 5, answer: 'Katze', mode: 'choice' }));
-    expect(() => decodeChoiceOptions({ choices: ['one', 'two', 'three'] })).toThrow();
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ card_id: 5, answer: 'das', mode: 'choice' }));
+    const article = { choices: ['der', 'die', 'das'], article_prompt: 'Katze' };
+    expect(decodeChoiceOptions(article)).toEqual(article);
+    expect(decodeChoiceOptions({ choices: ['one', 'two'] })).toEqual({ choices: ['one', 'two'] });
+    expect(() => decodeChoiceOptions({ choices: ['one'] })).toThrow();
+    expect(() => decodeChoiceOptions({ choices: ['der', 'die', 'ein'], article_prompt: 'Katze' })).toThrow();
     expect(() => decodeChoiceOptions({ choices: ['same', 'same', 'third', 'fourth'] })).toThrow();
   });
 

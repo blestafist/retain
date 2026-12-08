@@ -12,6 +12,7 @@ const glyphs = {
   play: <path d="M7 4.5a1 1 0 0 1 1.5-.85l11 7.5a1 1 0 0 1 0 1.7l-11 7.5A1 1 0 0 1 7 19.5Z" fill="currentColor" stroke="none" />,
   direction: <path d="M3 8h17l-4-4m5 12H4l4 4" />,
   next: <path d="m9 6 6 6-6 6" />,
+  down: <path d="m6 9 6 6 6-6" />,
   back: <path d="M20 12H4m7-7-7 7 7 7" />,
 };
 

@@ -291,17 +291,24 @@ body {
 
 .app-content {
   width: 100%;
-  max-width: 94rem;
+  max-width: var(--app-content-width);
+  min-width: 0;
   justify-content: flex-start;
-  padding-block: 0 4rem;
+  padding-block: 0.75rem calc(var(--app-nav-inset) + 1.5rem);
 }
 
-.app-shell-signed-in .app-content {
-  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom));
+.app-shell-signed-in {
+  --app-content-width: 76rem;
+  --app-nav-inset: calc(4.5rem + env(safe-area-inset-bottom));
 }
+.app-content :focus { scroll-margin-block-end: calc(var(--app-nav-inset) + 1rem); }
 
-.app-shell-signed-in { --app-bottom-clearance: calc(4.75rem + env(safe-area-inset-bottom)); }
-.app-content :focus { scroll-margin-bottom: var(--app-bottom-clearance); }
+.workspace-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: clamp(1rem, 2vw, 1.5rem);
+}
 
 .page-intro { padding-block: 0.25rem; }
 .main-content .page-intro h1 {
@@ -327,7 +334,7 @@ body {
 .app-user-bar {
   display: flex;
   width: 100%;
-  max-width: 94rem;
+  max-width: var(--app-content-width);
   align-self: center;
   align-items: center;
   justify-content: space-between;
@@ -477,10 +484,9 @@ body {
 @media (min-width: 52.5rem) {
   .app-shell-signed-in {
     --app-rail-width: 5rem;
-    --app-bottom-clearance: 1rem;
+    --app-nav-inset: 0px;
     padding-inline-start: calc(var(--app-rail-width) + env(safe-area-inset-left) + 1.5rem);
   }
-  .app-shell-signed-in .app-content { padding-bottom: 4rem; }
 }
 
 .stats-line-chart,

@@ -255,18 +255,25 @@ describe('account screens', () => {
     expect(screen.queryByText(t('connectionOnline'))).toBeNull();
   });
 
-  it('opens the study queue for the deck linked from the workspace', async () => {
+  it('opens the linked deck in the requested study mode', async () => {
     setFetchHandler(async (url) => {
       if (url === '/api/v1/me') return response(signedInResponse);
       if (url === '/api/v1/llm/status') return response({ enabled: false });
       if (url === '/api/v1/decks') return response([deck]);
-      if (url === '/api/v1/study/queue?deck_id=42&limit=50') return response([]);
+      if (url === '/api/v1/study/queue?deck_id=42&limit=50') return response([{
+        id: 5, note_id: 6, deck_id: 42, direction: 'forward', state: 0, due: '2025-01-01T00:00:00Z',
+        elapsed_days: 0, scheduled_days: 0, step: 0, reps: 0, lapses: 0, front: 'die Stimmung', back: 'nastrój',
+        previews: Object.fromEntries([1, 2, 3, 4].map((rating) => [rating, { state: 1, due: '2025-01-01T00:01:00Z', scheduled_days: 0, interval: '1m0s' }])),
+      }]);
+      if (url === '/api/v1/study/choice-options') return response({ choices: ['der', 'die', 'das'], article_prompt: 'Stimmung' });
       throw new Error(`Unexpected request: ${url}`);
     });
-    window.history.replaceState(null, '', '/study?deck=42');
+    window.history.replaceState(null, '', '/study?deck=42&mode=choice');
     renderApp();
 
-    expect(await screen.findByText(t('noCardsToStudy'))).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Stimmung' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: t('choiceMode') }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('link', { name: t('backToDecks') }).getAttribute('href')).toBe('/?deck=42');
     expect(calls.some(({ url }) => url === '/api/v1/study/queue?deck_id=42&limit=50')).toBe(true);
   });
 

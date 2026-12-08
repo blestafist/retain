@@ -3,10 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { liveQuery } from 'dexie';
 import { ApiError, type UserSettings } from '../api/client';
 import { getDecks, type DeckId, type DeckNode, type NativeLanguage, type TargetLanguage } from '../api/content';
-import { checkStudyAnswer, createUUIDv7, getNextStudyQueue, getStudyChoiceOptions, getStudyQueue, submitStudyReview, undoStudyReview, type AnswerMatch, type AnswerMatchKind, type QueueCard, type ReviewInput, type StudyMode, type StudyRating } from '../api/study';
+import { checkStudyAnswer, createUUIDv7, getNextStudyQueue, getStudyChoiceOptions, getStudyQueue, studyModes, submitStudyReview, undoStudyReview, type AnswerMatch, type AnswerMatchKind, type QueueCard, type ReviewInput, type StudyMode, type StudyRating } from '../api/study';
 import { t } from '../i18n/en';
 import { Button } from '../ui/Button';
 import { WavyProgress } from '../ui/indicators';
+import { DeckGlyph } from '../content/DeckGlyph';
 import { useLlmStatus } from '../content/hooks';
 import { StudyLlmTools } from './StudyLlmTools';
 import {
@@ -125,12 +126,14 @@ export function StudySession({
   ownerScopeID,
   settings,
   deckId = null,
+  initialMode = 'flip',
   ttsAuto = false,
 }: {
   ownerID: number;
   ownerScopeID: number;
   settings: UserSettings;
   deckId?: DeckId | null;
+  initialMode?: StudyMode;
   ttsAuto?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -173,7 +176,7 @@ export function StudySession({
   const [sessionQueue, setSessionQueue] = useState<{ deckKey: string; cards: QueueCard[]; hasMore: boolean } | null>(null);
   const [reviewed, setReviewed] = useState<ReviewedCard[]>([]);
   const [answerShown, setAnswerShown] = useState(false);
-  const [studyMode, setStudyMode] = useState<StudyMode>('flip');
+  const [studyMode, setStudyMode] = useState<StudyMode>(initialMode);
   const [typedAnswer, setTypedAnswer] = useState('');
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [answerMatch, setAnswerMatch] = useState<AnswerMatch | null>(null);
@@ -190,24 +193,36 @@ export function StudySession({
   const activeSession = sessionQueue?.deckKey === deckKey ? sessionQueue : null;
   const queue = activeSession?.cards ?? [];
   const answerInput = useRef<HTMLInputElement>(null);
+  const continueButton = useRef<HTMLButtonElement>(null);
+  const prompt = useRef<HTMLDivElement>(null);
   const currentCardID = useRef<number | undefined>(undefined);
   const checkSequence = useRef(0);
   const currentCard = queue[reviewed.length];
   currentCardID.current = currentCard?.id;
   const choiceOptionsQuery = useQuery({
-    queryKey: ['study-choice-options', currentCard?.id ?? null],
+    queryKey: ['study-choice-options', ownerScopeID, currentCard?.id ?? null],
     queryFn: () => getStudyChoiceOptions(currentCard!.id),
-    enabled: isOnline && studyMode === 'choice' && currentCard?.state === 0,
+    enabled: isOnline && studyMode === 'choice' && !!currentCard,
     retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
-  const effectiveMode: StudyMode = !isOnline || (studyMode === 'choice' && currentCard?.state !== 0) ? 'flip' : studyMode;
+  const choiceUnavailable = studyMode === 'choice' && choiceOptionsQuery.error instanceof ApiError && choiceOptionsQuery.error.code === 'choice_unavailable';
+  const effectiveMode: StudyMode = pendingReview?.mode ?? (answerMatch || (!answerShown && isOnline && !choiceUnavailable) ? studyMode : 'flip');
+  const choicesPending = choiceOptionsQuery.isFetching || choiceOptionsQuery.isPaused;
+  const options = effectiveMode === 'choice' && (answerMatch || (!choicesPending && !choiceOptionsQuery.isError))
+    ? choiceOptionsQuery.data : undefined;
+  const articlePrompt = options?.article_prompt;
   const languages = useMemo(
     () => findLanguages(decksQuery.data ?? [], currentCard?.deck_id ?? deckId ?? undefined),
     [currentCard?.deck_id, deckId, decksQuery.data],
   );
   const frontLanguage = currentCard?.direction === 'reverse' ? languages.native : languages.target;
   const answerLanguage = currentCard?.direction === 'reverse' ? languages.target : languages.native;
-  const voice = useMemo(() => findVoice(voices, frontLanguage), [frontLanguage, voices]);
+  const promptLanguage = articlePrompt ? 'de' : frontLanguage;
+  const promptText = effectiveMode === 'choice' && !options ? undefined : articlePrompt ?? currentCard?.front;
+  const speakText = articlePrompt ? answerMatch?.correct_answer : promptText;
+  const voice = useMemo(() => findVoice(voices, promptLanguage), [promptLanguage, voices]);
 
   useEffect(() => {
     setReviewed([]);
@@ -234,10 +249,6 @@ export function StudySession({
       void synchronizeOfflineData(ownerID, ownerScopeID, settings).catch(() => undefined);
     }
   }, [isOnline, ownerID, ownerScopeID, settings]);
-
-  useEffect(() => {
-    if (!isOnline && studyMode !== 'flip') setStudyMode('flip');
-  }, [isOnline, studyMode]);
 
   useEffect(() => {
     if (!queueQuery.data || activeSession) return;
@@ -292,18 +303,16 @@ export function StudySession({
     return () => synthesis.removeEventListener('voiceschanged', readVoices);
   }, []);
 
-  const speak = useCallback((card: QueueCard | undefined, selectedVoice: SpeechSynthesisVoice | undefined) => {
-    if (!card || !selectedVoice || typeof window === 'undefined' || !window.speechSynthesis) return;
-    const utterance = new SpeechSynthesisUtterance(card.front);
+  const speak = useCallback((text: string | undefined, selectedVoice: SpeechSynthesisVoice | undefined) => {
+    if (!text || !selectedVoice || typeof window === 'undefined' || !window.speechSynthesis) return;
+    const utterance = new SpeechSynthesisUtterance(text);
     utterance.voice = selectedVoice;
     utterance.lang = selectedVoice.lang;
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utterance);
   }, []);
 
-  useEffect(() => {
-    shownAt.current = Date.now();
-    answerDurationRef.current = 0;
+  const resetExercise = useCallback(() => {
     setAnswerShown(false);
     setError(null);
     setTypedAnswer('');
@@ -311,15 +320,27 @@ export function StudySession({
     setAnswerMatch(null);
     setIsCheckingAnswer(false);
     checkSequence.current += 1;
-  }, [currentCard?.id]);
+  }, []);
+
+  useEffect(resetExercise, [currentCard?.id, resetExercise]);
 
   useEffect(() => {
-    if (ttsAuto) speak(currentCard, voice);
-  }, [currentCard?.id, currentCard?.front, speak, ttsAuto, voice]);
+    if (promptText !== undefined) shownAt.current = Date.now();
+  }, [currentCard?.id, effectiveMode, promptText]);
 
   useEffect(() => {
-    if (currentCard && effectiveMode === 'typing' && !answerMatch) answerInput.current?.focus();
-  }, [currentCard?.id, effectiveMode, answerMatch]);
+    if (!isOnline && !answerShown && !pendingReview) resetExercise();
+  }, [isOnline, answerShown, pendingReview, resetExercise]);
+
+  useEffect(() => {
+    if (ttsAuto) speak(speakText, voice);
+  }, [currentCard?.id, speakText, speak, ttsAuto, voice]);
+
+  useEffect(() => {
+    if (answerShown && answerMatch) continueButton.current?.focus();
+    else if (currentCard && effectiveMode === 'typing') answerInput.current?.focus();
+    else if (currentCard && (answerShown || reviewed.length > 0)) prompt.current?.focus();
+  }, [currentCard?.id, effectiveMode, promptText, answerShown, answerMatch, reviewed.length]);
 
   const submitReview = useCallback(async (input: ReviewInput, card: QueueCard) => {
     setBusy(true);
@@ -408,11 +429,11 @@ export function StudySession({
   }, [busy, currentCard, effectiveMode, submitReview]);
 
   const onContinue = useCallback(async () => {
-    if (!currentCard || busy || isCheckingAnswer) return;
-    const duration = answerDurationRef.current || Math.max(0, Date.now() - shownAt.current);
-    const rating = calculateAutoRating(answerMatch?.match, duration, effectiveMode);
+    if (!currentCard || !answerMatch || busy || isCheckingAnswer) return;
+    const duration = answerDurationRef.current;
+    const rating = answerMatch.match === 'exact' ? calculateAutoRating('exact', duration, effectiveMode) : answerMatch.suggested_rating;
     await rate(rating, duration);
-  }, [answerMatch?.match, busy, currentCard, effectiveMode, isCheckingAnswer, rate]);
+  }, [answerMatch, busy, currentCard, effectiveMode, isCheckingAnswer, rate]);
 
   const retryPendingReview = useCallback(async () => {
     const input = pendingReviewRef.current;
@@ -483,15 +504,17 @@ export function StudySession({
   }, [answerShown, busy, effectiveMode, onContinue, rate]);
 
   const checkAnswer = useCallback(async (answer = typedAnswer, mode: 'typing' | 'choice' = 'typing') => {
-    if (!currentCard || isCheckingAnswer || busy || !answer.trim()) return;
+    if (!currentCard || answerShown || isCheckingAnswer || busy || !answer.trim()) return;
     const cardID = currentCard.id;
     const sequence = ++checkSequence.current;
+    const duration = Math.max(0, Date.now() - shownAt.current);
+    if (mode === 'choice') setSelectedChoice(answer);
     setIsCheckingAnswer(true);
     setError(null);
     try {
       const result = await checkStudyAnswer(cardID, answer, mode);
       if (checkSequence.current !== sequence || currentCardID.current !== cardID) return;
-      answerDurationRef.current = Math.max(0, Date.now() - shownAt.current);
+      answerDurationRef.current = duration;
       setAnswerMatch(result);
       setAnswerShown(true);
     } catch (caught) {
@@ -499,7 +522,7 @@ export function StudySession({
     } finally {
       if (checkSequence.current === sequence && currentCardID.current === cardID) setIsCheckingAnswer(false);
     }
-  }, [busy, currentCard, isCheckingAnswer, typedAnswer]);
+  }, [answerShown, busy, currentCard, isCheckingAnswer, typedAnswer]);
 
   function insertCharacter(character: string) {
     const input = answerInput.current;
@@ -547,14 +570,21 @@ export function StudySession({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.target instanceof Element && event.target.closest('a, button, input, select, textarea, [contenteditable="true"]')) return;
+      if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest('a, button, input, select, textarea, summary, [contenteditable="true"], [role="menuitem"]')
+        && !(effectiveMode === 'choice' && !answerShown && event.target.closest('.study-card__choices') && /^[1-4]$/.test(event.key))) return;
       if (effectiveMode === 'flip' && (event.key === ' ' || event.key === 'Spacebar') && currentCard && !answerShown) {
         event.preventDefault();
         setAnswerShown(true);
       } else if (effectiveMode === 'flip' && /^[1-4]$/.test(event.key) && answerShown && currentCard && !busy && !isCheckingAnswer) {
         event.preventDefault();
         void rate(Number(event.key) as StudyRating);
+      } else if (effectiveMode === 'choice' && !answerShown && /^[1-4]$/.test(event.key)) {
+        const choice = options?.choices[Number(event.key) - 1];
+        if (choice) {
+          event.preventDefault();
+          void checkAnswer(choice, 'choice');
+        }
       } else if (effectiveMode !== 'flip' && (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') && answerShown && currentCard && !busy && !isCheckingAnswer) {
         event.preventDefault();
         void onContinue();
@@ -562,25 +592,21 @@ export function StudySession({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [answerShown, busy, currentCard, effectiveMode, isCheckingAnswer, onContinue, rate]);
+  }, [answerShown, busy, checkAnswer, currentCard, effectiveMode, isCheckingAnswer, onContinue, options, rate]);
 
   const sessionReady = activeSession !== null;
   const progress = queue.length === 0 ? 100 : (reviewed.length / queue.length) * 100;
   const complete = sessionReady && !currentCard;
+  const backToDeck = deckId === null ? '/' : `/?deck=${encodeURIComponent(deckId)}`;
 
   return (
-    <section className="study-session mx-auto grid w-full max-w-4xl gap-5 py-6" aria-labelledby="study-session-heading">
-      <header className="study-session__header page-intro flex flex-wrap items-end justify-between gap-2">
-        <div className="space-y-1">
-          <a href="/" className="inline-flex min-h-12 items-center rounded-full px-3 text-primary underline-offset-4 hover:bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">{t('backToDecks')}</a>
-          <h1 id="study-session-heading">{t('studySession')}</h1>
-        </div>
-        {(voice && currentCard || reviewed.length > 0) && <div className="flex flex-wrap gap-2" role="group" aria-label={t('sessionActions')}>
-          {voice && currentCard && <Button type="button" variant="tonal" onClick={() => speak(currentCard, voice)}><SpeakIcon />{t('speak')}</Button>}
-          {reviewed.length > 0 && <Button type="button" variant="tonal" disabled={busy || pendingReview !== null || !isOnline} onClick={() => void undo()}>{t(busy ? 'undoing' : 'undo')}</Button>}
-        </div>}
+    <section className="workspace-page study-session" aria-labelledby="study-session-heading">
+      <header className="page-intro study-session__header">
+        <h1 id="study-session-heading">{t('studySession')}</h1>
+        <a href={backToDeck} className="study-session__exit"><DeckGlyph name="back" />{t('backToDecks')}</a>
       </header>
 
+      <div className="study-session__body">
       {!isOnline && <p className="m-0 rounded-2xl bg-secondary-container p-4 text-on-secondary-container" role="status">{t('offlineStudyHint')}</p>}
       {offlineSaved && <p className="m-0 text-sm text-on-surface-variant" role="status">{t('offlineReviewSaved')}</p>}
       {(rejectedReviewsQuery.data?.length ?? 0) > 0 && (
@@ -606,34 +632,6 @@ export function StudySession({
             ))}
           </ul>
         </aside>
-      )}
-
-      {currentCard && (
-        <div role="group" aria-label={t('studyModeGroup')} className="study-session__modes">
-          {([
-            ['flip', 'flipMode'],
-            ['typing', 'typingMode'],
-            ['choice', 'choiceMode'],
-          ] as const).map(([mode, label]) => (
-            <button
-              key={mode}
-              type="button"
-              className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              aria-pressed={effectiveMode === mode}
-              disabled={isCheckingAnswer || busy || (!isOnline && mode !== 'flip')}
-              onClick={() => {
-                setStudyMode(mode);
-                setAnswerShown(false);
-                setTypedAnswer('');
-                setSelectedChoice(null);
-                setAnswerMatch(null);
-                setError(null);
-              }}
-            >
-              {t(label)}
-            </button>
-          ))}
-        </div>
       )}
 
       {queueQuery.isPending && <p role="status" className="rounded-3xl bg-surface-container-low p-6 text-on-surface-variant">{t('loadingStudyQueue')}</p>}
@@ -664,48 +662,67 @@ export function StudySession({
 
       {currentCard && (
         <>
-          <div className="study-session__progress grid gap-2">
-            <div className="flex justify-between gap-3 text-sm text-on-surface-variant">
-              <span>{t('studyProgress').replace('{current}', String(reviewed.length + 1)).replace('{total}', String(queue.length))}</span>
-              <span>{t('cardsReviewed').replace('{count}', String(reviewed.length))}</span>
-            </div>
+          <div role="group" aria-label={t('studyModeGroup')} className="study-session__modes">
+            {studyModes.map(({ mode, label }) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={(isOnline || answerMatch ? studyMode : 'flip') === mode}
+                disabled={isCheckingAnswer || busy || pendingReview !== null || (!isOnline && mode !== 'flip')}
+                onClick={() => {
+                  if (mode === studyMode) return;
+                  setStudyMode(mode);
+                  resetExercise();
+                }}
+              >{t(label)}</button>
+            ))}
+          </div>
+          <div className="study-session__progress">
+            <p>{t('studyProgress').replace('{current}', String(reviewed.length + 1)).replace('{total}', String(queue.length))}</p>
             <WavyProgress value={Math.round(progress)} label="studyProgressBar" />
           </div>
 
           <article
             data-revealed={answerShown}
-            className="study-card grid gap-8 [touch-action:pan-y]"
+            className="study-card"
             aria-label={t('studyCard')}
             onPointerDown={onSwipeStart}
             onPointerUp={onSwipeEnd}
             onPointerCancel={() => { swipeStart.current = null; }}
           >
-            <div className="study-card__entry grid gap-4">
-              <p className="study-card__label m-0">{t('front')}</p>
-              <h2 className="study-card__term m-0 break-words text-on-surface">{currentCard.front}</h2>
-              {answerShown && (
-                <div className="study-card__answer grid w-full gap-2">
-                  <p className="study-card__label m-0 text-on-surface-variant">{t('answer')}</p>
-                  <p className="study-card__translation m-0 break-words text-on-surface">{currentCard.back}</p>
-                  {answerMatch && (
-                    <div role="status" className="mt-3 grid gap-2 rounded-2xl bg-surface-container p-4 text-start">
-                      <p className="m-0 font-medium text-on-surface">{t(answerMatch.match === 'exact' ? 'answerExact' : answerMatch.match === 'typo' ? 'answerTypo' : answerMatch.match === 'article' ? 'answerArticle' : 'answerWrong')}</p>
-                    </div>
-                  )}
+            <div ref={prompt} tabIndex={-1} className="study-card__prompt">
+              {promptText !== undefined ? (
+                <>
+                  <p className="study-card__label">{t(articlePrompt ? 'articlePrompt' : effectiveMode === 'choice' ? 'choiceOptionsGroup' : 'front')}</p>
+                  <h2 className="study-card__term" lang={promptLanguage}>{promptText}</h2>
+                </>
+              ) : choiceOptionsQuery.isError && !choicesPending ? (
+                <div role="alert" className="grid justify-items-start gap-3">
+                  <p>{messageFor(choiceOptionsQuery.error)}</p>
+                  <Button type="button" variant="tonal" onClick={() => void choiceOptionsQuery.refetch()}>{t('tryAgain')}</Button>
                 </div>
-              )}
+              ) : <p role="status">{t('choiceLoading')}</p>}
             </div>
+            {answerShown && (
+              <div className="study-card__answer" role="status" data-match={answerMatch?.match}>
+                <p className="study-card__label">{answerMatch
+                  ? t(answerMatch.match === 'exact' ? 'answerExact' : answerMatch.match === 'typo' ? 'answerTypo' : answerMatch.match === 'article' ? 'answerArticle' : 'answerWrong')
+                  : t('answer')}</p>
+                <p className="study-card__translation" lang={articlePrompt ? 'de' : answerLanguage}>{answerMatch?.correct_answer ?? currentCard.back}</p>
+                {selectedChoice && answerMatch?.match === 'wrong' && <p className="study-card__your-answer">{t('yourAnswer').replace('{answer}', selectedChoice)}</p>}
+              </div>
+            )}
             {!answerShown ? (
               effectiveMode === 'flip' ? (
-                <div className="study-card__reveal grid justify-items-start gap-2">
-                  {studyMode === 'choice' && currentCard.state !== 0 && (
-                    <p className="m-0 text-sm text-on-surface-variant">{t('choiceFlipHint')}</p>
-                  )}
-                  <Button type="button" onClick={() => setAnswerShown(true)}>{t('showAnswer')}</Button>
-                  <p className="study-keyboard-hint m-0 text-sm">{t('showAnswerShortcut')}</p>
+                <div className="study-card__actions">
+                  {choiceUnavailable && isOnline && <p role="status" className="study-card__hint">{t('choiceFlipHint')}</p>}
+                  <div className="study-card__primary">
+                    <Button type="button" aria-keyshortcuts="Space" onClick={() => setAnswerShown(true)}>{t('showAnswer')}</Button>
+                    <p className="study-card__hint study-keyboard-hint">{t('showAnswerShortcut')}</p>
+                  </div>
                 </div>
               ) : effectiveMode === 'typing' ? (
-                <form onSubmit={(event) => { event.preventDefault(); void checkAnswer(); }} className="grid w-full gap-3 text-start">
+                <form onSubmit={(event) => { event.preventDefault(); void checkAnswer(); }} className="study-card__actions">
                   <label htmlFor="typed-answer" className="text-sm font-medium text-on-surface">{t('typeYourAnswer')}</label>
                   <input
                     ref={answerInput}
@@ -737,62 +754,54 @@ export function StudySession({
                       </div>
                     </div>
                   )}
-                  <p className="m-0 text-sm text-on-surface-variant">{t('typedAnswerHint')}</p>
-                  <Button type="submit" disabled={isCheckingAnswer || busy || !typedAnswer.trim()}>
-                    {t(isCheckingAnswer ? 'checkingAnswer' : 'checkAnswer')}
-                  </Button>
+                  <div className="study-card__primary">
+                    <Button type="submit" disabled={isCheckingAnswer || busy || !typedAnswer.trim()}>{t(isCheckingAnswer ? 'checkingAnswer' : 'checkAnswer')}</Button>
+                    <p className="study-card__hint study-keyboard-hint">{t('typedAnswerHint')}</p>
+                  </div>
                 </form>
               ) : (
-                <div className="grid w-full gap-3">
-                  {choiceOptionsQuery.isPending && <p role="status" className="m-0 text-on-surface-variant">{t('choiceLoading')}</p>}
-                  {choiceOptionsQuery.isError && (
-                    <div role="alert" className="grid gap-3 rounded-2xl bg-error-container p-4 text-start text-on-error-container">
-                      <p className="m-0">{messageFor(choiceOptionsQuery.error)}</p>
-                      <Button type="button" variant="tonal" onClick={() => void choiceOptionsQuery.refetch()}>{t('tryAgain')}</Button>
-                    </div>
-                  )}
-                  {choiceOptionsQuery.data && (
-                    <div role="group" aria-label={t('choiceOptionsGroup')} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {choiceOptionsQuery.data.choices.map((choice) => (
-                        <Button
-                          key={choice}
-                          type="button"
-                          variant={selectedChoice === choice ? 'filled' : 'tonal'}
-                          disabled={isCheckingAnswer || busy}
-                          onClick={() => {
-                            setSelectedChoice(choice);
-                            void checkAnswer(choice, 'choice');
-                          }}
-                        >
-                          {choice}
-                        </Button>
-                      ))}
-                    </div>
+                options && <div className="study-card__actions">
+                  <div role="group" aria-label={t('choiceOptionsGroup')} aria-busy={isCheckingAnswer} className="study-card__choices" data-article={!!articlePrompt}>
+                    {options.choices.map((choice, index) => (
+                      <button
+                        key={choice}
+                        type="button"
+                        data-selected={selectedChoice === choice}
+                        aria-keyshortcuts={String(index + 1)}
+                        disabled={isCheckingAnswer || busy}
+                        onClick={() => void checkAnswer(choice, 'choice')}
+                      >
+                        <span className="study-choice-index" aria-hidden="true">{index + 1}</span>
+                        <span lang={articlePrompt ? 'de' : answerLanguage}>{choice}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {isCheckingAnswer ? <p role="status" className="study-card__hint">{t('checkingAnswer')}</p> : (
+                    <p className="study-card__hint study-keyboard-hint">{t('choiceShortcut').replace('{keys}', `1–${options.choices.length}`)}</p>
                   )}
                 </div>
               )
             ) : effectiveMode !== 'flip' ? (
-              <div className="study-card__actions grid gap-3">
-                <Button type="button" disabled={busy} onClick={() => void onContinue()}>
-                  {t('continueAction')}
-                </Button>
-                {pendingReview && (
-                  <Button type="button" variant="tonal" disabled={busy} onClick={() => void retryPendingReview()}>
-                    {t(busy ? 'retryingReview' : 'retryReview')}
-                  </Button>
-                )}
-                 <p className="study-keyboard-hint m-0 text-sm">{t('continueShortcut')}</p>
+              <div className="study-card__actions">
+                <div className="study-card__primary">
+                  {pendingReview && error ? (
+                    <Button ref={continueButton} type="button" disabled={busy} onClick={() => void retryPendingReview()}>{t(busy ? 'retryingReview' : 'retryReview')}</Button>
+                  ) : (
+                    <Button ref={continueButton} type="button" aria-keyshortcuts="Enter Space" disabled={busy} onClick={() => void onContinue()}>{t(busy ? 'savingReview' : 'continueAction')}</Button>
+                  )}
+                  <p className="study-card__hint study-keyboard-hint">{t('continueShortcut')}</p>
+                </div>
               </div>
             ) : (
-              <div className="study-card__ratings grid gap-3">
-                 <div role="group" aria-label={t('ratingGroup')} className="study-card__rating-group">
+              <div className="study-card__actions">
+                <div role="group" aria-label={t('ratingGroup')} className="study-card__rating-group">
                   {([1, 2, 3, 4] as const).map((rating) => (
                     <button
                       key={rating}
                       type="button"
                       disabled={busy || pendingReview !== null || isCheckingAnswer}
                       onClick={() => void rate(rating)}
-                       className={`study-card__rating flex flex-col items-center justify-center py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50 ${answerMatch?.suggested_rating === rating ? 'ring-2 ring-primary' : ''} ${ratingClasses[rating]}`}
+                      className={`study-card__rating flex flex-col items-center justify-center py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50 ${ratingClasses[rating]}`}
                     >
                       <span className="font-medium">{t(ratingLabels[rating])}</span>
                       <span className="text-sm opacity-80">{formatInterval(currentCard.previews[rating].interval)}</span>
@@ -800,20 +809,11 @@ export function StudySession({
                   ))}
                 </div>
                 {pendingReview && <Button type="button" variant="tonal" disabled={busy} onClick={() => void retryPendingReview()}>{t(busy ? 'retryingReview' : 'retryReview')}</Button>}
-                 <p className="study-keyboard-hint m-0 text-sm">{t('ratingShortcut')}</p>
-                 <p className="study-touch-hint m-0 text-sm">{t('swipeRatingHint')}</p>
+                <p className="study-card__hint study-keyboard-hint">{t('ratingShortcut')}</p>
+                <p className="study-card__hint study-touch-hint">{t('swipeRatingHint')}</p>
               </div>
             )}
           </article>
-          {isOnline && llmStatusQuery.data?.enabled === true && (
-            <StudyLlmTools
-              key={currentCard.id}
-              card={currentCard}
-              enabled
-              answer={effectiveMode === 'typing' && answerMatch?.match === 'wrong' ? typedAnswer : undefined}
-              onSynonymAccepted={() => setAnswerMatch({ match: 'exact', suggested_rating: 3 })}
-            />
-          )}
         </>
       )}
 
@@ -824,6 +824,23 @@ export function StudySession({
         </div>
       )}
       {complete && !activeSession?.hasMore && <div role="status" className="rounded-3xl bg-secondary-container p-6 text-on-secondary-container"><h2 className="m-0 text-2xl font-semibold">{t('studyComplete')}</h2><p className="mb-0">{t(queue.length === 0 ? 'noCardsToStudy' : 'studyCompleteDescription')}</p></div>}
+
+      {(voice && speakText || reviewed.length > 0) && <div className="study-session__tools" role="group" aria-label={t('sessionActions')}>
+        {voice && speakText && <button type="button" onClick={() => speak(speakText, voice)}><SpeakIcon />{t('speak')}</button>}
+        {reviewed.length > 0 && <button type="button" disabled={busy || pendingReview !== null || !isOnline} onClick={() => void undo()}>{t(busy ? 'undoing' : 'undo')}</button>}
+      </div>}
+      {currentCard && promptText !== undefined && isOnline && llmStatusQuery.data?.enabled === true && (!articlePrompt || answerShown) && (
+        <details key={currentCard.id} className="study-session__assistant" open={effectiveMode === 'typing' && answerMatch?.match === 'wrong' ? true : undefined}>
+          <summary>{t('askAssistant')}</summary>
+          <StudyLlmTools
+            card={currentCard}
+            enabled
+            answer={effectiveMode === 'typing' && answerMatch?.match === 'wrong' ? typedAnswer : undefined}
+            onSynonymAccepted={() => setAnswerMatch({ match: 'exact', suggested_rating: 3 })}
+          />
+        </details>
+      )}
+      </div>
     </section>
   );
 }

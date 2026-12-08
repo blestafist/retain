@@ -6,13 +6,25 @@ export type StudyMode = 'flip' | 'typing' | 'choice';
 export type AnswerCheckMode = 'typing' | 'choice';
 export type AnswerMatchKind = 'exact' | 'typo' | 'article' | 'wrong';
 
+export const studyModes = [
+  { mode: 'flip', label: 'flipMode' },
+  { mode: 'typing', label: 'typingMode' },
+  { mode: 'choice', label: 'choiceMode' },
+] as const;
+
+export function studyModeFromParam(value: string | null): StudyMode {
+  return value === 'typing' || value === 'choice' ? value : 'flip';
+}
+
 export interface AnswerMatch {
   match: AnswerMatchKind;
   suggested_rating: 1 | 2 | 3;
+  correct_answer?: string;
 }
 
 export interface ChoiceOptions {
   choices: string[];
+  article_prompt?: string;
 }
 
 export interface StudyCard {
@@ -153,22 +165,28 @@ function decodeAnswerMatch(value: unknown, status = 200): AnswerMatch {
     || typeof value.match !== 'string'
     || !['exact', 'typo', 'article', 'wrong'].includes(value.match)
     || typeof value.suggested_rating !== 'number'
-    || ![1, 2, 3].includes(value.suggested_rating)) {
+    || ![1, 2, 3].includes(value.suggested_rating)
+    || (value.correct_answer !== undefined && (typeof value.correct_answer !== 'string' || value.correct_answer.trim() === ''))) {
     throw invalidResponseError(status);
   }
   return {
     match: value.match as AnswerMatchKind,
     suggested_rating: value.suggested_rating as 1 | 2 | 3,
+    ...(typeof value.correct_answer === 'string' ? { correct_answer: value.correct_answer } : {}),
   };
 }
 
 export function decodeChoiceOptions(value: unknown, status = 200): ChoiceOptions {
-  if (!isRecord(value) || !Array.isArray(value.choices) || value.choices.length !== 4
-    || value.choices.some((choice) => typeof choice !== 'string' || choice.trim() === '')
-    || new Set(value.choices).size !== 4) {
+  if (!isRecord(value)) throw invalidResponseError(status);
+  const { choices, article_prompt } = value;
+  if (!Array.isArray(choices) || choices.length < 2 || choices.length > 4
+    || choices.some((choice) => typeof choice !== 'string' || choice.trim() === '')
+    || new Set(choices).size !== choices.length
+    || (article_prompt !== undefined && (typeof article_prompt !== 'string' || article_prompt.trim() === ''
+      || choices.length !== 3 || !['der', 'die', 'das'].every((article) => choices.includes(article))))) {
     throw invalidResponseError(status);
   }
-  return { choices: value.choices as string[] };
+  return { choices, ...(typeof article_prompt === 'string' ? { article_prompt } : {}) };
 }
 
 export function createUUIDv7(

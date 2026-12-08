@@ -18,6 +18,7 @@ func TestMatchAnswerGolden(t *testing.T) {
 		Format string `json:"format"`
 		Cases  []struct {
 			Name               string   `json:"name"`
+			Mode               string   `json:"mode"`
 			Language           string   `json:"language"`
 			PartOfSpeech       string   `json:"part_of_speech"`
 			Expected           string   `json:"expected"`
@@ -41,20 +42,26 @@ func TestMatchAnswerGolden(t *testing.T) {
 
 	for _, tc := range golden.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			got, err := MatchAnswer(AnswerInput{
-				Language:           tc.Language,
-				PartOfSpeech:       tc.PartOfSpeech,
-				Expected:           tc.Expected,
-				Alternatives:       tc.Alternatives,
-				Answer:             tc.Answer,
-				GermanArticle:      tc.GermanArticle,
-				WrongArticleRating: tc.WrongArticleRating,
-			})
+			var got AnswerResult
+			var err error
+			if tc.Mode == "choice" {
+				got = MatchChoice(tc.Answer, tc.Expected)
+			} else {
+				got, err = MatchAnswer(AnswerInput{
+					Language:           tc.Language,
+					PartOfSpeech:       tc.PartOfSpeech,
+					Expected:           tc.Expected,
+					Alternatives:       tc.Alternatives,
+					Answer:             tc.Answer,
+					GermanArticle:      tc.GermanArticle,
+					WrongArticleRating: tc.WrongArticleRating,
+				})
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got.Match != tc.Match || got.SuggestedRating != tc.SuggestedRating {
-				t.Errorf("MatchAnswer() = %#v, want match %q rating %d", got, tc.Match, tc.SuggestedRating)
+				t.Errorf("answer result = %#v, want match %q rating %d", got, tc.Match, tc.SuggestedRating)
 			}
 		})
 	}

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ApiError, logout, type MeResponse } from './api/client';
+import { studyModeFromParam } from './api/study';
 import { AuthForms } from './auth/AuthForms';
 import { loadCurrentUser, meQueryKey } from './auth/session';
 import './app.css';
@@ -106,7 +107,9 @@ function AppFrame({ children, signedIn = false }: { children: ReactNode; signedI
 }
 
 function AuthenticatedApp() {
-  const studyDeck = new URLSearchParams(window.location.search).get('deck');
+  const search = new URLSearchParams(window.location.search);
+  const deck = search.get('deck');
+  const deckId = deck && /^[1-9]\d*$/.test(deck) ? deck : null;
   const queryClient = useQueryClient();
   const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
   const meQuery = useQuery({
@@ -225,7 +228,8 @@ function AuthenticatedApp() {
             )}
             {window.location.pathname === '/study' ? (
               <StudySession
-                deckId={studyDeck && /^[1-9]\d*$/.test(studyDeck) ? studyDeck : null}
+                deckId={deckId}
+                initialMode={studyModeFromParam(search.get('mode'))}
                 ownerID={meQuery.data.user.id}
                 ownerScopeID={meQuery.data.user.sync_scope}
                 settings={meQuery.data.settings}
@@ -244,7 +248,7 @@ function AuthenticatedApp() {
                 <FriendsPage userId={meQuery.data.user.id} />
               </Suspense>
             ) : (
-              <DecksWorkspace ownerId={meQuery.data.user.id} />
+              <DecksWorkspace ownerId={meQuery.data.user.id} initialDeckId={deckId} />
             )}
           </>
         ) : (

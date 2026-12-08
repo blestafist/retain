@@ -98,10 +98,11 @@ type CheckAnswerInput struct {
 }
 
 // AnswerResult reports a match classification and a suggested FSRS rating.
-// It does not create a review; the learner still chooses a rating explicitly.
+// Checking an answer does not create a review.
 type AnswerResult struct {
 	Match           string     `json:"match"`
 	SuggestedRating srs.Rating `json:"suggested_rating"`
+	CorrectAnswer   string     `json:"correct_answer,omitempty"`
 }
 
 // ReviewInput contains the client-generated UUIDv7 and answer metadata.
@@ -311,9 +312,6 @@ func (s *Service) Review(ctx context.Context, userID int64, input ReviewInput) (
 	if !found {
 		return Card{}, ErrInternal
 	}
-	if input.Mode == "choice" && metadata.stateBefore != srs.New {
-		return Card{}, ErrInvalidInput
-	}
 	if _, err := queries.InsertReviewLog(ctx, gen.InsertReviewLogParams{
 		ID: input.ID, CardID: input.CardID, UserID: userID, Rating: int64(input.Rating),
 		Mode: input.Mode, StateBefore: int64(metadata.stateBefore),
@@ -398,19 +396,21 @@ func (s *Service) CheckAnswer(ctx context.Context, userID int64, input CheckAnsw
 	if err != nil {
 		return AnswerResult{}, ErrInternal
 	}
-	if input.Mode == "choice" && (row.State != int64(srs.New) || row.Suspended) {
-		return AnswerResult{}, ErrChoiceUnavailable
+	if input.Mode == "choice" {
+		correct, noun := choicePromptForRow(row)
+		if row.Suspended || correct == "" {
+			return AnswerResult{}, ErrChoiceUnavailable
+		}
+		match := lang.MatchChoice(input.Answer, correct)
+		result := AnswerResult{Match: match.Match, SuggestedRating: srs.Rating(match.SuggestedRating)}
+		if noun != "" {
+			result.CorrectAnswer = correct + " " + noun
+		}
+		return result, nil
 	}
 	answerInput, err := answerInputForRow(row, input.Answer)
 	if err != nil {
 		return AnswerResult{}, err
-	}
-	if input.Mode == "choice" {
-		correct := strings.TrimSpace(strings.Split(answerInput.Expected, ";")[0])
-		if input.Answer != correct {
-			return AnswerResult{Match: lang.MatchWrong, SuggestedRating: srs.Again}, nil
-		}
-		return AnswerResult{Match: lang.MatchExact, SuggestedRating: srs.Good}, nil
 	}
 	result, err := lang.MatchAnswer(answerInput)
 	if err != nil {
@@ -444,41 +444,70 @@ func (s *Service) ResolveAnswerCard(ctx context.Context, userID, cardID int64) (
 	return AnswerCard{NoteID: row.NoteID, Direction: row.Direction}, nil
 }
 
-// ChoiceOptions returns one correct answer and three distinct distractors from
-// the note's actual deck and card direction. Only active New cards can use it.
-func (s *Service) ChoiceOptions(ctx context.Context, userID, cardID int64) ([]string, error) {
+type ChoiceOptions struct {
+	Choices       []string `json:"choices"`
+	ArticlePrompt string   `json:"article_prompt,omitempty"`
+}
+
+func choicePromptForRow(row gen.GetStudyAnswerCardRow) (answer, noun string) {
+	// Article practice is useful even for imports that only have forward cards.
+	if row.LangTarget == "de" {
+		var fields map[string]json.RawMessage
+		var article, partOfSpeech string
+		if json.Unmarshal([]byte(row.Fields), &fields) == nil {
+			_ = json.Unmarshal(fields["article"], &article)
+			_ = json.Unmarshal(fields["pos"], &partOfSpeech)
+		}
+		if answer, noun = lang.GermanArticlePrompt(row.Term, article, partOfSpeech); noun != "" {
+			return answer, noun
+		}
+	}
+	if row.Direction == "reverse" && row.LangTarget != "" {
+		return lang.PrimaryChoice(row.Term), ""
+	}
+	if row.Direction == "forward" && row.LangNative != "" {
+		return lang.PrimaryChoice(row.Translation), ""
+	}
+	return "", ""
+}
+
+// ChoiceOptions uses German articles or distinct answers from the card's own deck and direction.
+func (s *Service) ChoiceOptions(ctx context.Context, userID, cardID int64) (ChoiceOptions, error) {
 	if !s.ready() || userID <= 0 {
-		return nil, ErrInternal
+		return ChoiceOptions{}, ErrInternal
 	}
 	if cardID <= 0 {
-		return nil, ErrInvalidInput
+		return ChoiceOptions{}, ErrInvalidInput
 	}
 	queries := s.database.Queries()
 	row, err := queries.GetStudyAnswerCard(ctx, gen.GetStudyAnswerCardParams{CardID: cardID, UserID: userID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return ChoiceOptions{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, ErrInternal
+		return ChoiceOptions{}, ErrInternal
 	}
-	if row.State != int64(srs.New) || row.Suspended {
-		return nil, ErrChoiceUnavailable
+	if row.Suspended {
+		return ChoiceOptions{}, ErrChoiceUnavailable
+	}
+	correct, noun := choicePromptForRow(row)
+	if noun != "" {
+		return ChoiceOptions{Choices: []string{"der", "die", "das"}, ArticlePrompt: noun}, nil
+	}
+	if correct == "" {
+		return ChoiceOptions{}, ErrChoiceUnavailable
 	}
 	answerInput, err := answerInputForRow(row, "")
 	if err != nil {
-		return nil, err
-	}
-	correct := strings.TrimSpace(strings.Split(answerInput.Expected, ";")[0])
-	if correct == "" {
-		return nil, ErrChoiceUnavailable
+		return ChoiceOptions{}, err
 	}
 	matcher, err := lang.NewAnswerMatcher(lang.AnswerMatcherInput{
 		Language: answerInput.Language, PartOfSpeech: answerInput.PartOfSpeech, Expected: answerInput.Expected,
-		Alternatives: answerInput.Alternatives, GermanArticle: answerInput.GermanArticle,
+		Alternatives:       answerInput.Alternatives,
 		WrongArticleRating: answerInput.WrongArticleRating,
 	})
 	if err != nil {
-		return nil, ErrInternal
+		return ChoiceOptions{}, ErrInternal
 	}
 
 	distractors := make([]string, 0, 3)
@@ -493,7 +522,7 @@ func (s *Service) ChoiceOptions(ctx context.Context, userID, cardID int64) ([]st
 		if matchErr != nil {
 			return false, matchErr
 		}
-		if match.Match == lang.MatchExact || match.Match == lang.MatchArticle {
+		if match.Match == lang.MatchExact {
 			return true, nil
 		}
 		identity := choiceIdentity(candidate)
@@ -512,7 +541,7 @@ collectDistractors:
 			AfterNoteID: afterNoteID, PageSize: choiceDistractorPageSize,
 		})
 		if queryErr != nil {
-			return nil, ErrInternal
+			return ChoiceOptions{}, ErrInternal
 		}
 		if len(rows) == 0 {
 			break
@@ -521,7 +550,7 @@ collectDistractors:
 			afterNoteID = candidateRow.NoteID
 			more, candidateErr := forEachChoiceVariant(candidateRow.Answer, considerCandidate)
 			if candidateErr != nil {
-				return nil, ErrInternal
+				return ChoiceOptions{}, ErrInternal
 			}
 			if !more {
 				break collectDistractors
@@ -529,7 +558,7 @@ collectDistractors:
 			if row.Direction == "forward" {
 				more, candidateErr = forEachChoiceAlternative(candidateRow.Alternatives, considerCandidate)
 				if candidateErr != nil {
-					return nil, ErrInternal
+					return ChoiceOptions{}, ErrInternal
 				}
 				if !more {
 					break collectDistractors
@@ -540,17 +569,14 @@ collectDistractors:
 			break
 		}
 	}
-	if len(distractors) < 3 {
-		return nil, ErrChoiceUnavailable
+	if len(distractors) == 0 {
+		return ChoiceOptions{}, ErrChoiceUnavailable
 	}
-	rand.Shuffle(len(distractors), func(i, j int) {
-		distractors[i], distractors[j] = distractors[j], distractors[i]
-	})
-	choices := append([]string{correct}, distractors[:3]...)
+	choices := append([]string{correct}, distractors...)
 	rand.Shuffle(len(choices), func(i, j int) {
 		choices[i], choices[j] = choices[j], choices[i]
 	})
-	return choices, nil
+	return ChoiceOptions{Choices: choices}, nil
 }
 
 func forEachChoiceVariant(value string, visit func(string) (bool, error)) (bool, error) {

@@ -21,7 +21,7 @@ func TestStudyChoiceOptionsUseOwnedNewCardSameDeckAndDirection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.database.SQL.ExecContext(ctx, `
-		UPDATE notes SET term = 'der Hund', translation = 'pies; psi', alternatives = '["kundel"]'
+		UPDATE notes SET term = 'Hund', translation = 'pies; psi', alternatives = '["kundel"]'
 		WHERE deck_id = ?`, f.ownerDeckID); err != nil {
 		t.Fatal(err)
 	}
@@ -100,33 +100,35 @@ func TestStudyChoiceOptionsUseOwnedNewCardSameDeckAndDirection(t *testing.T) {
 	}
 }
 
-func TestStudyChoiceOptionsRequireNewCardAndFourAvailableChoices(t *testing.T) {
+func TestStudyChoiceOptionsAllowReviewCardsWithOneDistractor(t *testing.T) {
 	f := newStudyRoutesFixture(t)
 	if _, err := f.database.SQL.Exec(`UPDATE decks SET lang_target = 'de', lang_native = 'pl' WHERE id = ?`, f.ownerDeckID); err != nil {
 		t.Fatal(err)
 	}
-	for _, state := range []srs.State{srs.Learning, srs.New} {
-		_, err := f.database.SQL.Exec(`UPDATE cards SET state = ?, suspended = ? WHERE id = ?`, int64(state), state == srs.New, f.cardID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		response := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options",
-			`{"card_id":`+strconv.FormatInt(f.cardID, 10)+`}`, f.ownerCookie)
-		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"choice_unavailable"`) {
-			t.Errorf("state=%d/suspended response = %d/%s, want generic 409", state, response.Code, response.Body)
-		}
+	if _, err := f.database.SQL.Exec(`UPDATE cards SET state = ?, suspended = 1 WHERE id = ?`, srs.Review, f.cardID); err != nil {
+		t.Fatal(err)
 	}
-	_, err := f.database.SQL.Exec(`UPDATE cards SET state = 0, suspended = 0 WHERE id = ?`, f.cardID)
+	body := `{"card_id":` + strconv.FormatInt(f.cardID, 10) + `}`
+	suspended := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options", body, f.ownerCookie)
+	if suspended.Code != http.StatusConflict || !strings.Contains(suspended.Body.String(), `"code":"choice_unavailable"`) {
+		t.Fatalf("suspended response = %d/%s, want generic 409", suspended.Code, suspended.Body)
+	}
+	_, err := f.database.SQL.Exec(`UPDATE cards SET suspended = 0 WHERE id = ?`, f.cardID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tooFew := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options",
-		`{"card_id":`+strconv.FormatInt(f.cardID, 10)+`}`, f.ownerCookie)
+	tooFew := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options", body, f.ownerCookie)
 	if tooFew.Code != http.StatusConflict || !strings.Contains(tooFew.Body.String(), `"code":"choice_unavailable"`) {
 		t.Fatalf("too-few distractors response = %d/%s, want generic 409", tooFew.Code, tooFew.Body)
 	}
 	if strings.Contains(tooFew.Body.String(), "translation") {
 		t.Fatalf("unavailable response leaked card answer: %s", tooFew.Body)
+	}
+	addStudyChoiceNote(t, f, f.ownerDeckID, "anderes Wort", "different answer", `[]`, "forward")
+	available := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options", body, f.ownerCookie)
+	var result study.ChoiceOptions
+	if available.Code != http.StatusOK || json.Unmarshal(available.Body.Bytes(), &result) != nil || len(result.Choices) != 2 || result.ArticlePrompt != "" {
+		t.Fatalf("review card with one distractor = %d/%s, want two choices", available.Code, available.Body)
 	}
 }
 
@@ -207,7 +209,7 @@ func TestStudyChoiceOptionsPageUntilThreeDistinctDistractors(t *testing.T) {
 	}
 }
 
-func TestStudyChoiceOptionsExcludeGermanArticleOnlyMatches(t *testing.T) {
+func TestStudyChoicePracticesGermanArticlesInBothDirections(t *testing.T) {
 	f := newStudyRoutesFixture(t)
 	ctx := context.Background()
 	if _, err := f.database.SQL.ExecContext(ctx, `
@@ -215,7 +217,7 @@ func TestStudyChoiceOptionsExcludeGermanArticleOnlyMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.database.SQL.ExecContext(ctx, `
-		UPDATE notes SET term = 'die Bank', translation = 'bank', fields = '{"article":"die"}'
+		UPDATE notes SET term = 'die Stimmung', translation = 'nastrój'
 		WHERE deck_id = ?`, f.ownerDeckID); err != nil {
 		t.Fatal(err)
 	}
@@ -232,31 +234,29 @@ func TestStudyChoiceOptionsExcludeGermanArticleOnlyMatches(t *testing.T) {
 		SELECT id FROM cards WHERE note_id = ? AND direction = 'reverse'`, noteID).Scan(&reverseCardID); err != nil {
 		t.Fatal(err)
 	}
-	for _, term := range []string{"Bank", "der Bank", "der Hund", "das Haus", "die Katze"} {
-		addStudyChoiceNote(t, f, f.ownerDeckID, term, "unused", `[]`, "reverse")
-	}
-
-	response := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options",
-		`{"card_id":`+strconv.FormatInt(reverseCardID, 10)+`}`, f.ownerCookie)
-	if response.Code != http.StatusOK {
-		t.Fatalf("choice options response = %d/%s, want 200", response.Code, response.Body)
-	}
-	var result struct {
-		Choices []string `json:"choices"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+	if _, err := f.database.SQL.Exec(`UPDATE cards SET state = ? WHERE note_id = ?`, srs.Review, noteID); err != nil {
 		t.Fatal(err)
 	}
-	set := make(map[string]bool, len(result.Choices))
-	for _, choice := range result.Choices {
-		set[choice] = true
-	}
-	if len(result.Choices) != 4 || !set["die Bank"] {
-		t.Fatalf("choices = %q, want correct answer and three distractors", result.Choices)
-	}
-	for _, articleOnly := range []string{"Bank", "der Bank"} {
-		if set[articleOnly] {
-			t.Errorf("article-only match %q must not be a distractor: %q", articleOnly, result.Choices)
+	for _, cardID := range []int64{f.cardID, reverseCardID} {
+		response := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/choice-options",
+			`{"card_id":`+strconv.FormatInt(cardID, 10)+`}`, f.ownerCookie)
+		var result study.ChoiceOptions
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil ||
+			result.ArticlePrompt != "Stimmung" || strings.Join(result.Choices, "/") != "der/die/das" {
+			t.Fatalf("German article options = %d/%s, want article-less prompt and three articles", response.Code, response.Body)
+		}
+		for _, tc := range []struct {
+			answer string
+			match  string
+			rating srs.Rating
+		}{{"die", "exact", srs.Good}, {"das", "wrong", srs.Again}} {
+			checked := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/check-answer",
+				mustStudyJSON(t, study.CheckAnswerInput{CardID: cardID, Answer: tc.answer, Mode: "choice"}), f.ownerCookie)
+			var match study.AnswerResult
+			if checked.Code != http.StatusOK || json.Unmarshal(checked.Body.Bytes(), &match) != nil ||
+				match.Match != tc.match || match.SuggestedRating != tc.rating || match.CorrectAnswer != "die Stimmung" {
+				t.Errorf("check article %q = %d/%s, want %s and die Stimmung", tc.answer, checked.Code, checked.Body, tc.match)
+			}
 		}
 	}
 }
@@ -292,17 +292,17 @@ func TestStudyChoiceAnswerIsExactGoodOrWrongAgain(t *testing.T) {
 			t.Errorf("choice check %q = %+v, want %s/%d", test.answer, result, test.match, test.rating)
 		}
 	}
-	if _, err := f.database.SQL.Exec(`UPDATE cards SET state = ? WHERE id = ?`, int64(srs.Learning), f.cardID); err != nil {
+	if _, err := f.database.SQL.Exec(`UPDATE cards SET suspended = 1 WHERE id = ?`, f.cardID); err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(study.CheckAnswerInput{CardID: f.cardID, Answer: "pies", Mode: "choice"})
 	response := studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/check-answer", string(body), f.ownerCookie)
 	if response.Code != http.StatusConflict {
-		t.Errorf("non-new choice answer = %d/%s, want 409", response.Code, response.Body)
+		t.Errorf("suspended choice answer = %d/%s, want 409", response.Code, response.Body)
 	}
 }
 
-func TestStudyChoiceReviewLogsChoiceModeAndOnlyAllowsNewCards(t *testing.T) {
+func TestStudyChoiceReviewLogsChoiceModeForPreviouslyStudiedCards(t *testing.T) {
 	f := newStudyRoutesFixture(t)
 	first := study.ReviewInput{
 		ID: "018f0f3e-7b00-7000-8000-000000000041", CardID: f.cardID,
@@ -320,8 +320,12 @@ func TestStudyChoiceReviewLogsChoiceModeAndOnlyAllowsNewCards(t *testing.T) {
 	second.ID = "018f0f3e-7b00-7000-8000-000000000042"
 	second.ReviewedAt = f.now.Add(time.Minute)
 	response = studyRoutesRequest(f.handler, http.MethodPost, "/api/v1/study/review", mustStudyJSON(t, second), f.ownerCookie)
-	if response.Code != http.StatusBadRequest {
-		t.Errorf("choice review on a non-New card = %d/%s, want 400", response.Code, response.Body)
+	if response.Code != http.StatusOK {
+		t.Fatalf("choice review on a non-New card = %d/%s, want 200", response.Code, response.Body)
+	}
+	log, err = f.database.Queries().GetReviewLog(context.Background(), second.ID)
+	if err != nil || log.Mode != "choice" || log.StateBefore == int64(srs.New) {
+		t.Fatalf("second choice review log = %+v, %v; want non-new choice review", log, err)
 	}
 }
 
